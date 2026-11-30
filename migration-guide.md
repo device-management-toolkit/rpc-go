@@ -4,6 +4,8 @@ v3 is a breaking release. The v2.x branch is still maintained if you are not rea
 
 The main new feature: rpc can now run a profile itself, either from a local file or exported from RPS/Console over HTTPS, instead of relaying every WSMAN call through RPS. This is much faster. The existing `wss://` RPS flow still works.
 
+v3 also brings a lot more that will be covered in the docs, including `rpc status` for activation readiness checks, `rpc diagnostics` (CIRA, CSME, WSMAN and a full support bundle), device discovery and registration with Console (`amtinfo --sync`), TLS tunneling through RPS on by default, table and colored output, and public Go packages under `pkg/` for building rpc into your own tools. This guide only covers what you need to change when upgrading.
+
 ## What changed
 
 1. **Flag syntax is strict.** Long flags use `--`, short flags use `-`. `-local` becomes `--local` (or `-l`), `-json` becomes `--json` (or `-j`).
