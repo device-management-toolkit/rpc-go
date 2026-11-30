@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"reflect"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
@@ -225,7 +226,39 @@ func (heci *Driver) FindDevices() (resultErr error) {
 		return err
 	}
 
-	return heci.connectOpenedDevice(heci.GetHeciVersion, heci.ConnectHeciClient)
+	return heci.connectOpenedDevice(heci.GetHeciVersion, func() error {
+		return retryBusyConnect(heci.ConnectHeciClient)
+	})
+}
+
+// heciConnectAttempts bounds the connect retry while the MEI client is busy.
+const heciConnectAttempts = 8
+
+// connectRetryBackoff is the base wait between busy connect attempts; it ramps
+// per attempt. Tests shorten it.
+var connectRetryBackoff = utils.HeciReopenSettleDelay * time.Millisecond
+
+// retryBusyConnect retries connect while the MEI driver reports the client as
+// busy. The driver answers a connect with ERROR_GEN_FAILURE while the client
+// is still connected elsewhere, which includes the few milliseconds it takes
+// to release a handle this process has just closed. A close followed at once
+// by a reopen (as local activation does for LME) would otherwise fail. Other
+// errors won't clear by waiting and are returned as they are.
+func retryBusyConnect(connect func() error) error {
+	var err error
+
+	for attempt := 1; attempt <= heciConnectAttempts; attempt++ {
+		err = connect()
+		if !errors.Is(err, windows.ERROR_GEN_FAILURE) || attempt == heciConnectAttempts {
+			return err
+		}
+
+		// An expected transient; debug so it only shows under -v.
+		log.Debugf("mei connect busy, retry %d", attempt)
+		time.Sleep(time.Duration(attempt) * connectRetryBackoff)
+	}
+
+	return err
 }
 
 // closeMEIHandle closes the MEI device handle. Tests replace it to see which
