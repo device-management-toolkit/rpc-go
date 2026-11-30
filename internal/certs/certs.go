@@ -24,6 +24,8 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 )
 
+const certificateOrganizationalUnit = "Remote Provisioning Client"
+
 type Composite struct {
 	Cert        *x509.Certificate
 	Pem         string
@@ -77,7 +79,7 @@ func GetRootCATemplate() x509.Certificate {
 	// template.Issuer = template.Subject
 	sharedName := pkix.Name{
 		Organization:       []string{"vPro"},
-		OrganizationalUnit: []string{"Remote Provisioning Client"},
+		OrganizationalUnit: []string{certificateOrganizationalUnit},
 		CommonName:         "RPC Root CA Certificate",
 	}
 
@@ -103,7 +105,7 @@ func GetIntermediateCATemplate() x509.Certificate {
 		SerialNumber: big.NewInt(1500),
 		Subject: pkix.Name{
 			Organization:       []string{"Intel"},
-			OrganizationalUnit: []string{"Remote Provisioning Client"},
+			OrganizationalUnit: []string{certificateOrganizationalUnit},
 			CommonName:         "RPC Intermediate CA Certificate",
 			Country:            []string{"US"},
 		},
@@ -126,7 +128,7 @@ func GetLeafTemplate() x509.Certificate {
 		SerialNumber: big.NewInt(1500),
 		Subject: pkix.Name{
 			Organization:       []string{"Intel"},
-			OrganizationalUnit: []string{"Remote Provisioning Client"},
+			OrganizationalUnit: []string{certificateOrganizationalUnit},
 			CommonName:         "RPC Leaf Certificate",
 			Country:            []string{"US"},
 		},
