@@ -432,13 +432,14 @@ func logComponentResult(label string, result *ComponentResult, showMode bool, wi
 
 // failureExplanation renders the description of a failed component's code, with the underlying
 // error text when RPS sent one. Empty when RPS sent neither, or when it only repeats Details.
+// The error text is left out when it only repeats the description.
 func failureExplanation(result *ComponentResult) string {
 	explanation := result.Reason
 	if explanation == result.Details {
 		explanation = ""
 	}
 
-	if result.Detail != "" && result.Detail != result.Details {
+	if result.Detail != "" && result.Detail != result.Details && result.Detail != result.Reason {
 		if explanation == "" {
 			return result.Detail
 		}
@@ -653,7 +654,8 @@ func formatProvisioningError(e *ProvisioningError, subCommand string) string {
 		extras = append(extras, fmt.Sprintf("HTTP %d", *e.HttpStatus))
 	}
 
-	if e.Detail != "" {
+	// A Detail that only repeats the Reason is left out.
+	if e.Detail != "" && e.Detail != e.Reason {
 		extras = append(extras, e.Detail)
 	}
 

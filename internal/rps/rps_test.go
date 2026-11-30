@@ -1027,6 +1027,15 @@ func TestFormatProvisioningError(t *testing.T) {
 			HttpStatus:     intPtr(504),
 			Detail:         "Gateway Timeout",
 		}, ""))
+	assert.Equal(t,
+		"Provisioning failed [TLS] WSMAN_TIMEOUT: Gateway Timeout (HTTP 504)",
+		formatProvisioningError(&ProvisioningError{
+			Code:       "WSMAN_TIMEOUT",
+			Component:  "TLS",
+			Reason:     "Gateway Timeout",
+			HttpStatus: intPtr(504),
+			Detail:     "Gateway Timeout",
+		}, ""))
 }
 
 func TestFailureLabelForTimeSync(t *testing.T) {
@@ -1237,6 +1246,8 @@ func TestFailureExplanation(t *testing.T) {
 	assert.Equal(t, "Timed out (Gateway Timeout)",
 		failureExplanation(&ComponentResult{Details: "Failed", Reason: "Timed out", Detail: "Gateway Timeout"}))
 	assert.Equal(t, "Gateway Timeout", failureExplanation(&ComponentResult{Details: "Failed", Detail: "Gateway Timeout"}))
+	assert.Equal(t, "Gateway Timeout",
+		failureExplanation(&ComponentResult{Details: "Failed", Reason: "Gateway Timeout", Detail: "Gateway Timeout"}))
 }
 
 // The message below is the JSON RPS serializes for a successful activation in which a Wi-Fi
