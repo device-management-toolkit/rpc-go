@@ -1,3 +1,5 @@
+## [2.56.1](https://github.com/device-management-toolkit/rpc-go/compare/v2.56.0...v2.56.1) (2026-11-30)
+
 # [2.56.0](https://github.com/device-management-toolkit/rpc-go/compare/v2.55.1...v2.56.0) (2026-11-30)
 
 
