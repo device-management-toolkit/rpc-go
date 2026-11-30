@@ -11,7 +11,7 @@ Canonical guide for AI coding assistants working on the `main` (v3.x) branch of 
 - **`main` — stable v3 (this file).** Refactored around Kong CLI, a `commands/` package hierarchy, the **in-process `orchestrator/` profile driver**, and the new RESTful profile-export activation flow. Publishes stable releases and the `latest` container tag.
 - **`2.x.x` — v2.x maintenance.** Different architecture: flat `internal/flags/` parser, `cleanenv` for config, no `commands/`/`orchestrator/` packages, legacy ws/wss-only remote activation. That branch will get its own `CLAUDE.md`; do not port v3 guidance there and do not port v2 patterns here.
 
-When in doubt about which branch you're on: `go.mod` declares module `github.com/device-management-toolkit/rpc-go/v2` on both (the major in the module path is historical and will not be bumped for v3). The discriminators are package layout (`internal/commands/`, `internal/orchestrator/`, `internal/cli/cli.go` with Kong) and `v3.0-changes.md` at the repo root.
+When in doubt about which branch you're on: `go.mod` declares module `github.com/device-management-toolkit/rpc-go/v2` on both (the major in the module path is historical and will not be bumped for v3). The discriminators are package layout (`internal/commands/`, `internal/orchestrator/`, `internal/cli/cli.go` with Kong) and `migration-guide.md` at the repo root.
 
 ## Overview
 
@@ -21,7 +21,7 @@ Remote Provisioning Client (RPC) is a single-binary tool — and optional C-shar
 - **Profile orchestrator:** the same binary runs a multi-step profile end-to-end (activation, then each `configure` step) in one process. See [Profile orchestration](#profile-orchestration).
 - **C-shared library:** `cmd/rpc/lib.go` exports `rpcExec` and `rpcCheckAccess` for embedding in C/C++/.NET/etc. consumers (`go build -buildmode=c-shared`).
 
-**v3 is a breaking release.** Three things changed at the surface (full detail in `v3.0-changes.md`):
+**v3 is a breaking release.** Three things changed at the surface (full detail in `migration-guide.md`):
 
 1. Flags require explicit `--long` / `-short` syntax; bare `-long` no longer works.
 2. `config` now means **application configuration** (the YAML that mirrors CLI flags, default `config.yaml`). The old `configv2` flag is gone.
@@ -351,4 +351,4 @@ Pick the most specific match. Use `internal` for commands/orchestrator/profile c
 - **PR title follows the same header rules.** A `semantic.yml` check enforces this.
 - **PR author merges.** Choose `Rebase and merge` or `Squash and merge` to preserve linear history.
 - **Update `config.sample.yaml` / `config.yaml` when adding flags.** They are the canonical user-facing reference for the YAML surface.
-- **Update `v3.0-changes.md`** if you introduce a v3 breaking change relative to v2 that users will hit on upgrade.
+- **Update `migration-guide.md`** if you introduce a v3 breaking change relative to v2 that users will hit on upgrade.

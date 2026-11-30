@@ -129,7 +129,7 @@ The footer references the GitHub issue this commit **Closes**, **Fixes**, or **R
 
 The footer should also contain any information about **Breaking Changes**.
 
-**Breaking Changes** start with the word `BREAKING CHANGE:` with a space or two newlines. v3 is itself a coordinated set of breaking changes from v2 — keep `v3.0-changes.md` in sync when adding more.
+**Breaking Changes** start with the word `BREAKING CHANGE:` with a space or two newlines. v3 is itself a coordinated set of breaking changes from v2 — keep `migration-guide.md` in sync when adding more.
 
 ## Pull Request practices
 
@@ -141,7 +141,7 @@ The footer should also contain any information about **Breaking Changes**.
 - **Preserve linear history.** PR authors choose `Rebase and merge` or `Squash and merge`, whichever fits the change.
 - **Regenerate mocks when you touch an interface.** `make mock` rewrites `internal/mocks/`; commit the result in the same PR. Stale mocks are a top cause of "passes locally, fails CI."
 - **Update `config.sample.yaml` / `config.yaml` when adding flags.** They're the canonical user-facing reference for the YAML surface; `kong-yaml` resolves config keys against flag `name:` tags, so a flag rename without a config update silently breaks operators.
-- **Update `v3.0-changes.md`** if you introduce a v3 breaking change relative to v2 that users will hit on upgrade.
+- **Update `migration-guide.md`** if you introduce a v3 breaking change relative to v2 that users will hit on upgrade.
 - **Update `internal/cli/testdata/fuzz/` corpora** when fixing a crash discovered by the fuzz workflow — commit the reproducer alongside the fix so the regression doesn't reappear.
 
 ## Before pushing
