@@ -21,11 +21,12 @@ Remote Provisioning Client (RPC) is a single-binary tool — and optional C-shar
 - **Profile orchestrator:** the same binary runs a multi-step profile end-to-end (activation, then each `configure` step) in one process. See [Profile orchestration](#profile-orchestration).
 - **C-shared library:** `cmd/rpc/lib.go` exports `rpcExec` and `rpcCheckAccess` for embedding in C/C++/.NET/etc. consumers (`go build -buildmode=c-shared`).
 
-**v3 is a breaking release.** Three things changed at the surface (full detail in `migration-guide.md`):
+**v3 is a breaking release.** Four things changed at the surface (full detail in `migration-guide.md`):
 
 1. Flags require explicit `--long` / `-short` syntax; bare `-long` no longer works.
 2. `config` now means **application configuration** (the YAML that mirrors CLI flags, default `config.yaml`). The old `configv2` flag is gone.
 3. The old "configuration profile" concept is now called a **profile** and is passed as `--profile <file-or-name>`. The flag does double duty: a path/extension-bearing string is a local profile file; a bare name is a legacy RPS profile name (requires `--url wss://…`).
+4. One AMT password flag: the global `--password` (`AMT_PASSWORD`) replaces v2's `-password` and the ACM-only `-amtPassword`.
 
 Activation has three distinct code paths and the flag combinations choose between them — keep them straight when editing `internal/commands/activate/`:
 
