@@ -12,6 +12,7 @@ import (
 
 	"github.com/device-management-toolkit/rpc-go/v2/internal/commands"
 	internalact "github.com/device-management-toolkit/rpc-go/v2/internal/commands/activate"
+	"github.com/device-management-toolkit/rpc-go/v2/internal/commands/drive"
 )
 
 var errMissingRPSURL = errors.New("RPS server URL is required")
@@ -38,9 +39,9 @@ type RemoteOptions struct {
 	// Proxy is the URL of the proxy for the RPS connection. If empty, the proxy
 	// from the environment (HTTPS_PROXY, HTTP_PROXY, NO_PROXY) is used.
 	Proxy string
-	// TLSTunnel provisions TLS on AMT 11 to 18 devices and switches the
-	// connection to RPS to an encrypted channel.
-	TLSTunnel bool
+	// TLSTunnel controls end-to-end TLS tunneling through RPS. A nil value
+	// enables tunneling by default; set it to false to opt out.
+	TLSTunnel *bool
 	// TenantID is the RPS tenant the device belongs to.
 	TenantID string
 	// SkipCertCheck skips TLS certificate verification when connecting to RPS.
@@ -66,7 +67,7 @@ func Remote(opts RemoteOptions) error {
 
 	cmd, ctx := newRemoteCommand(opts)
 
-	return run(cmd, ctx)
+	return drive.Run(cmd, ctx)
 }
 
 // validate rejects a URL the command would run in another mode, and a proxy
@@ -91,6 +92,11 @@ func (opts RemoteOptions) validate() error {
 
 // newRemoteCommand builds the remote activate command and its context from opts.
 func newRemoteCommand(opts RemoteOptions) (*internalact.ActivateCmd, *commands.Context) {
+	tlsTunnel := true
+	if opts.TLSTunnel != nil {
+		tlsTunnel = *opts.TLSTunnel
+	}
+
 	cmd := &internalact.ActivateCmd{
 		URL:          opts.URL,
 		Profile:      opts.Profile,
@@ -99,7 +105,7 @@ func newRemoteCommand(opts RemoteOptions) (*internalact.ActivateCmd, *commands.C
 		UUID:         opts.UUID,
 		FriendlyName: opts.FriendlyName,
 		Proxy:        opts.Proxy,
-		TLSTunnel:    opts.TLSTunnel,
+		TLSTunnel:    tlsTunnel,
 	}
 
 	ctx := &commands.Context{

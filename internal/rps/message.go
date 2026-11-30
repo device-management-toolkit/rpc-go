@@ -31,6 +31,8 @@ type Message struct {
 	Fqdn            string `json:"fqdn"`
 	Payload         string `json:"payload"`
 	TenantID        string `json:"tenantId"`
+	TLSSessionID    string `json:"tlsSessionId,omitempty"`
+	StreamClosed    bool   `json:"streamClosed,omitempty"`
 }
 
 // Status Message is used for displaying and parsing status messages from RPS
@@ -258,7 +260,7 @@ func (p Payload) CreateMessageRequest(req Request) (Message, error) {
 	payload.TLSEnforced = req.LocalTlsEnforced
 	payload.TLSTunnel = req.TLSTunnel
 	payload.LMSInstalled = utils.DetectLMS(req.LocalTlsEnforced)
-	log.Debugf("sending lmsInstalled=%v in initial payload to RPS", payload.LMSInstalled)
+	log.Debugf("sending lmsInstalled=%v tlsTunnel=%v in initial payload to RPS", payload.LMSInstalled, payload.TLSTunnel)
 
 	// convert struct to json
 	data, err := json.Marshal(payload)
