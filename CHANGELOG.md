@@ -1,3 +1,10 @@
+# [2.56.0](https://github.com/device-management-toolkit/rpc-go/compare/v2.55.1...v2.56.0) (2026-11-30)
+
+
+### Features
+
+* **rps:** render structured provisioning error and map exit code ([#1716](https://github.com/device-management-toolkit/rpc-go/issues/1716)) ([05b7ebc](https://github.com/device-management-toolkit/rpc-go/commit/05b7ebc6854a1fcab71d00751d49c0bdb9479cb4))
+
 ## [2.55.1](https://github.com/device-management-toolkit/rpc-go/compare/v2.55.0...v2.55.1) (2026-11-23)
 
 
