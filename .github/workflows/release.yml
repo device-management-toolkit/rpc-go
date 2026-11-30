@@ -9,7 +9,7 @@ name: Semantic-Release CI
 
 on:
   push:
-    branches: [ main, release, 2.x.x ]
+    branches: [ main, 2.x.x ]
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
 
       - name: Docker Login
-        if: ${{ github.ref == 'refs/heads/release' }}
+        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/2.x.x' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: vprodemo.azurecr.io

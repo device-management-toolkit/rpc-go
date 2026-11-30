@@ -5,8 +5,7 @@
       "range": "2.x",
       "channel": "2.x"
     },
-    "release",
-    { "name": "main", "channel": "beta", "prerelease": "beta" }
+    "main"
   ],
   "plugins": [
     [

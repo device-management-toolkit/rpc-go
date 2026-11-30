@@ -55,12 +55,12 @@ If the commit reverts a previous commit, it should begin with `revert: `, follow
 
 ### Type
 
-Must be one of the following. The **semantic-release impact on `main`** (the v3 `beta` channel per `.releaserc.json`) is shown for each:
+Must be one of the following. The **semantic-release impact on `main`** (the stable v3 channel per `.releaserc.json`) is shown for each:
 
 | Type | Release |
 |---|---|
-| **feat** | minor prerelease (`x.Y.0-beta.N`) |
-| **fix** | patch (`x.y.Z-beta.N`) |
+| **feat** | minor (`x.Y.0`) |
+| **fix** | patch (`x.y.Z`) |
 | **perf** | patch |
 | **chore** | patch (configured via `releaseRules` in `.releaserc.json`) |
 | **docs** | no release |
@@ -71,7 +71,7 @@ Must be one of the following. The **semantic-release impact on `main`** (the v3 
 | **ci** | no release |
 | **revert** | reverts a previous commit; release impact follows the reverted commit |
 
-Any commit body containing `BREAKING CHANGE:` cuts a **major** release regardless of type. The `2.x.x` branch publishes on the `2.x` channel and `release`/tagged builds publish on the default channel — see `.releaserc.json` for the branch matrix.
+Any commit body containing `BREAKING CHANGE:` cuts a **major** release regardless of type. The `main` branch publishes stable v3 releases on the default channel with the `latest` container tag. The `2.x.x` branch publishes v2 maintenance releases on the `2.x` semantic-release channel with the `v2` container tag. Both retain exact version tags. See `.releaserc.json` on each branch for its publishing configuration.
 
 ### Scope
 
