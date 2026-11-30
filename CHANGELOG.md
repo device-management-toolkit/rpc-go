@@ -1,3 +1,17 @@
+# [3.0.0-beta.89](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0-beta.88...v3.0.0-beta.89) (2026-11-30)
+
+
+### Bug Fixes
+
+* **internal:** send required settings in configure synchostname ([#1715](https://github.com/device-management-toolkit/rpc-go/issues/1715)) ([42e42be](https://github.com/device-management-toolkit/rpc-go/commit/42e42be4e4b93f3aca713b50425bb57817081989))
+
+# [3.0.0-beta.88](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0-beta.87...v3.0.0-beta.88) (2026-11-30)
+
+
+### Bug Fixes
+
+* return an error when CIRA finds fewer than two policies ([#1717](https://github.com/device-management-toolkit/rpc-go/issues/1717)) ([2e3afdd](https://github.com/device-management-toolkit/rpc-go/commit/2e3afdd0031996bce5c9ee7cf2680be3adeb06e4)), closes [#1581](https://github.com/device-management-toolkit/rpc-go/issues/1581)
+
 # [3.0.0-beta.87](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0-beta.86...v3.0.0-beta.87) (2026-11-25)
 
 
