@@ -1,6 +1,6 @@
 # Migrating from rpc v2 to v3
 
-v3 is a breaking release, currently published as a beta. The v2.x branch is still maintained if you are not ready to move.
+v3 is a breaking release. The v2.x branch is still maintained if you are not ready to move.
 
 The main new feature: rpc can now run a profile itself, either from a local file or exported from RPS/Console over HTTPS, instead of relaying every WSMAN call through RPS. This is much faster. The existing `wss://` RPS flow still works.
 
