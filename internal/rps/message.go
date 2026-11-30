@@ -18,6 +18,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+const responseOK = "ok"
+
 type Payload struct {
 	AMT amt.Interface
 	// Host inventory sources reported to RPS on activation. A nil source
@@ -388,8 +390,8 @@ func (p Payload) CreateMessageRequest(flags flags.Flags) (Message, error) {
 		APIKey:          "key",
 		AppVersion:      utils.ProjectVersion,
 		ProtocolVersion: utils.ProtocolVersion,
-		Status:          "ok",
-		Message:         "ok",
+		Status:          responseOK,
+		Message:         responseOK,
 		TenantID:        flags.TenantID,
 	}
 
@@ -457,8 +459,8 @@ func (p Payload) CreateMessageResponse(payload []byte, method string) Message {
 		APIKey:          "key",
 		AppVersion:      utils.ProjectVersion,
 		ProtocolVersion: utils.ProtocolVersion,
-		Status:          "ok",
-		Message:         "ok",
+		Status:          responseOK,
+		Message:         responseOK,
 		Payload:         base64.StdEncoding.EncodeToString(payload),
 	}
 }

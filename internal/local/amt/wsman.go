@@ -6,6 +6,7 @@
 package amt
 
 import (
+	"context"
 	cryptotls "crypto/tls"
 	"encoding/base64"
 	"net"
@@ -130,20 +131,24 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 		clientParams.SelfSignedAllowed = tlsConfig.InsecureSkipVerify
 
 		// Test TLS connection to LMS
-		conn, err := cryptotls.Dial("tcp", utils.LMSAddress+":"+utils.LMSTLSPort, tlsConfig)
+		dialer := cryptotls.Dialer{Config: tlsConfig}
+
+		conn, err := dialer.DialContext(context.Background(), "tcp", utils.LMSAddress+":"+utils.LMSTLSPort)
 		if err != nil {
 			logrus.Trace("LMS connection test failed (will retry): ", err)
 		} else {
 			logrus.Debug("LMS connection test succeeded")
 
-			state := conn.ConnectionState()
+			state := conn.(*cryptotls.Conn).ConnectionState()
 			cert := state.PeerCertificates[0]
 			logrus.Trace("Server certificate: ", cert)
 
 			defer conn.Close()
 		}
 	} else {
-		con, err := net.Dial("tcp4", utils.LMSAddress+":"+utils.LMSPort)
+		dialer := net.Dialer{}
+
+		con, err := dialer.DialContext(context.Background(), "tcp4", utils.LMSAddress+":"+utils.LMSPort)
 		if err != nil {
 			logrus.Info("Failed to connect to LMS, using local transport instead.")
 

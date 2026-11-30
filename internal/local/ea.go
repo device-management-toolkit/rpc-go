@@ -14,6 +14,8 @@ import (
 	"net/http"
 )
 
+const enterpriseAssistantOSName = "win11"
+
 type AuthRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`

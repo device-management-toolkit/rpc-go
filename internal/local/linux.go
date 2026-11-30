@@ -9,6 +9,7 @@
 package local
 
 import (
+	"context"
 	"os/exec"
 
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
@@ -18,7 +19,7 @@ import (
 func (n *RealOSNetworker) RenewDHCPLease() error {
 	log.Debug("renewing DHCP lease")
 
-	cmd := exec.Command("dhclient")
+	cmd := exec.CommandContext(context.Background(), "dhclient")
 
 	err := cmd.Run()
 	if err != nil {

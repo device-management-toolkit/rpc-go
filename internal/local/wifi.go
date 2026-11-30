@@ -233,7 +233,7 @@ func (service *ProvisioningService) setIeee8021xConfigWithEA(ieee8021xConfig *co
 		return ieee8021xConfig, err
 	}
 
-	reqProfile := EAProfile{NodeID: guid, Domain: "", ReqID: "", AuthProtocol: ieee8021xConfig.AuthenticationProtocol, OSName: "win11", DevName: devName, Icon: 1, Ver: ""}
+	reqProfile := EAProfile{NodeID: guid, Domain: "", ReqID: "", AuthProtocol: ieee8021xConfig.AuthenticationProtocol, OSName: enterpriseAssistantOSName, DevName: devName, Icon: 1, Ver: ""}
 
 	// Request Profile from Microsoft EA
 	url = service.config.EnterpriseAssistant.EAAddress + "/api/configure/profile/" + guid

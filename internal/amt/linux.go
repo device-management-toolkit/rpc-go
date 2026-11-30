@@ -9,6 +9,7 @@
 package amt
 
 import (
+	"context"
 	"net"
 	"os"
 	"strings"
@@ -38,12 +39,12 @@ func getFQDN() (string, error) {
 		return hostname, nil
 	}
 
-	addrs, err := net.LookupHost(hostname)
+	addrs, err := net.DefaultResolver.LookupHost(context.Background(), hostname)
 	if err != nil {
 		return "", err
 	}
 
-	names, err := net.LookupAddr(addrs[0])
+	names, err := net.DefaultResolver.LookupAddr(context.Background(), addrs[0])
 	if err != nil {
 		return "", err
 	}

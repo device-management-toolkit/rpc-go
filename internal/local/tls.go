@@ -111,7 +111,7 @@ func (service *ProvisioningService) ConfigureTLSWithEA() error {
 		return err
 	}
 
-	reqProfile := EAProfile{NodeID: guid, Domain: "", ReqID: "", AuthProtocol: 0, OSName: "win11", DevName: devName, Icon: 1, Ver: ""}
+	reqProfile := EAProfile{NodeID: guid, Domain: "", ReqID: "", AuthProtocol: 0, OSName: enterpriseAssistantOSName, DevName: devName, Icon: 1, Ver: ""}
 
 	// Request Profile from Microsoft EA
 	url = service.flags.ConfigTLSInfo.EAAddress + "/api/configure/profile/" + guid

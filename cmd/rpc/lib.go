@@ -132,6 +132,7 @@ func rpcExec(Input *C.char, Output **C.char) int {
 
 	if accessStatus := rpcCheckAccess(); accessStatus != int(utils.Success) {
 		log.Error(AccessErrMsg)
+
 		return accessStatus
 	}
 
@@ -144,6 +145,7 @@ func rpcExec(Input *C.char, Output **C.char) int {
 	args, readErr := r.Read()
 	if readErr != nil {
 		log.Error(readErr.Error())
+
 		return utils.InvalidParameterCombination.Code
 	}
 
