@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # Push the release images built in the prepare step.
-# Prereleases push only their version tag to Docker Hub: the workflow logs into
-# ACR only on the release branch, and :latest belongs to the stable release.
+# Prereleases push only their version tag to Docker Hub.
+# Stable releases from main own :latest; 2.x.x has its own publishing config.
 
 set -euo pipefail
 

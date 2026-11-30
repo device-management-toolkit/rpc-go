@@ -8,7 +8,7 @@ Canonical guide for AI coding assistants working on the `main` (v3.x) branch of 
 
 **This file is the v3 (`main`) guide. It is not accurate for the `2.x.x` maintenance branch.**
 
-- **`main` — v3.0.0 beta (this file).** Refactored around Kong CLI, a `commands/` package hierarchy, the **in-process `orchestrator/` profile driver**, and the new RESTful profile-export activation flow. Publishes to the `beta` channel.
+- **`main` — stable v3 (this file).** Refactored around Kong CLI, a `commands/` package hierarchy, the **in-process `orchestrator/` profile driver**, and the new RESTful profile-export activation flow. Publishes stable releases and the `latest` container tag.
 - **`2.x.x` — v2.x maintenance.** Different architecture: flat `internal/flags/` parser, `cleanenv` for config, no `commands/`/`orchestrator/` packages, legacy ws/wss-only remote activation. That branch will get its own `CLAUDE.md`; do not port v3 guidance there and do not port v2 patterns here.
 
 When in doubt about which branch you're on: `go.mod` declares module `github.com/device-management-toolkit/rpc-go/v2` on both (the major in the module path is historical and will not be bumped for v3). The discriminators are package layout (`internal/commands/`, `internal/orchestrator/`, `internal/cli/cli.go` with Kong) and `v3.0-changes.md` at the repo root.
@@ -308,7 +308,7 @@ The library exports `rpcExec(Input, **Output, **ErrOutput) int` and `rpcCheckAcc
 - **Admin-only is the default.** HECI requires root/Administrator; commands that don't need HECI (`version`) skip `AMTBaseCmd`; commands that *prefer* HECI but can degrade (`amtinfo` without `--userCert`) set `SkipWSMANSetup = true` and check `HECIAvailable`. Don't paper over missing privileges with silent fallbacks — fail with `utils.IncorrectPermissions` and let `cli.Execute` handle elevation.
 - **Keep PRs small and scoped to one concern.** A focused 50–150-line diff gets reviewed and merged; a 500-line "while I was in there" diff stalls and risks regressions in unrelated activation paths. Unrelated bug / dead-code / lint-nit / formatting drift you notice while working belongs in a **separate** PR. **Do not scope-creep.**
 - **Work in incremental phases — this is an agile team.** Plan features as a sequence of small, independently-reviewable PRs rather than one big bang. If a PR grows past the point where a reviewer can hold it in their head (rough rule of thumb: a few hundred meaningful lines, or more than one logical concern), stop and break it into smaller PRs that stack. Each PR should leave `main` in a working state.
-- **Order PRs around the semver release impact.** Releases are automated by semantic-release (`.releaserc.json`) from conventional commits. On `main` (the v3 prerelease channel): `feat:` cuts a **minor** prerelease, `fix:`/`perf:` cuts a **patch**, `chore:` is configured to cut a **patch**, `BREAKING CHANGE:` cuts a **major**, and `refactor:`/`docs:`/`test:`/`style:`/`build:`/`ci:` cut **no release**. When a feature needs prerequisite plumbing (extracted helpers, internal API reshaping, test scaffolding), land those prerequisites first as `refactor:` / `test:` / `build:` so they ship invisibly; the final user-visible PR is the `feat:` that flips the switch and triggers the release. Don't bundle prerequisites into a `feat:` commit just to save PRs.
+- **Order PRs around the semver release impact.** Releases are automated by semantic-release (`.releaserc.json`) from conventional commits. On `main` (the stable v3 channel): `feat:` cuts a **minor** release, `fix:`/`perf:` cuts a **patch**, `chore:` is configured to cut a **patch**, `BREAKING CHANGE:` cuts a **major**, and `refactor:`/`docs:`/`test:`/`style:`/`build:`/`ci:` cut **no release**. When a feature needs prerequisite plumbing (extracted helpers, internal API reshaping, test scaffolding), land those prerequisites first as `refactor:` / `test:` / `build:` so they ship invisibly; the final user-visible PR is the `feat:` that flips the switch and triggers the release. Don't bundle prerequisites into a `feat:` commit just to save PRs.
 - **Touching `activate`? Trace all four modes.** `runRemoteActivation` (wss), `runHttpProfileFullflow` (https), `runLocalProfileFullflow` (file), `runLocalActivation` (--ccm/--acm). The `Validate()` method in `activate.go` is the gatekeeper — it disallows mode-flag combinations that would silently take the wrong path. Add invariants there before you add behaviour to a `run*` method.
 - **Before declaring work done, all of these must be green:** `go test ./...`, `gofumpt -l -w -extra ./` (no diff), `go vet ./...`, and the Dockerized `golangci-lint run` (no remaining diagnostics). Run `make mock` if you touched a mocked interface and commit the result. Run `make fuzz-regression` if you touched `internal/cli/` parsing.
 
@@ -326,11 +326,11 @@ Conventional Commits, semantic-release-driven. Format:
 
 Each line ≤72 characters; commitlint enforces `body-max-line-length: 200`. The header is mandatory; scope is optional but reviewers usually expect one.
 
-**Types** (with release impact on `main`'s `beta` channel):
+**Types** (with release impact on `main`'s stable channel):
 
 | Type | Release |
 |---|---|
-| `feat` | minor (prerelease) |
+| `feat` | minor |
 | `fix` | patch |
 | `perf` | patch |
 | `chore` | patch (`.releaserc.json` rule) |
