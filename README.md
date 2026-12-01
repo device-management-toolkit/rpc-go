@@ -16,7 +16,7 @@ The Remote Provisioning Client (RPC) is an application that assists with activat
 
 ## v3.0.0
 
-The `main` branch publishes **stable v3** releases, introducing the new restful profile activation flow, refreshed flag syntax, and CLI/config naming alignment. These changes are **breaking** relative to the v2.x line. To learn more, read about the guidance in the [v3 Changes](./v3.0-changes.md). The v2.x maintenance branch continues to receive updates for teams that are not ready to adopt v3 yet.
+The `main` branch publishes **stable v3** releases, introducing the new restful profile activation flow, refreshed flag syntax, and CLI/config naming alignment. These changes are **breaking** relative to the v2.x line. To learn more, read the [v3 Migration Guide](./migration-guide.md). The v2.x maintenance branch continues to receive updates for teams that are not ready to adopt v3 yet.
 
 ---
 
@@ -101,7 +101,7 @@ Sensitive values (passwords, tokens) can also be provided via environment variab
 You can now supply a single global AMT admin password once via either:
 
 ```
-rpc --amt-password <pass> <command> ...
+rpc --password <pass> <command> ...
 ```
 
 or environment variable:
@@ -111,7 +111,7 @@ set AMT_PASSWORD=<pass>   # Windows PowerShell
 export AMT_PASSWORD=<pass> # Linux/macOS
 ```
 
-All commands that require an AMT password will use this value automatically unless a per-command `--password` is explicitly provided (legacy behavior kept for backward compatibility). The sample config (`config.sample.yaml`) reflects this by using a top-level `amt-password:` key instead of repeating `password:` under each command section.
+All commands that require an AMT password will use this value automatically. In `config.yaml` it is the top-level `password:` key.
 
 ### Windows
 
