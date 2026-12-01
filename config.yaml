@@ -11,8 +11,8 @@ verbose: false               # true => force trace logging
 skip-cert-check: false       # true => skip TLS server certificate verification (insecure)
 lmsaddress: localhost        # Local LMS host
 lmsport: "16992"              # Local LMS port (16992 HTTP / 16993 HTTPS)
-tenant-id: ""                # Multi-tenant identifier (future remote use)
-amt-password: ""             # Global AMT admin password (applies to all commands needing it)
+tenantid: ""                 # Multi-tenant identifier (future remote use)
+password: ""                 # Global AMT admin password (applies to all commands needing it)
 
 # ------------------------- Server Auth (shared) -------------------------------
 auth-token: ""              # Bearer token (preferred)

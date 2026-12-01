@@ -9,7 +9,7 @@ v3 also brings a lot more that will be covered in the docs, including `rpc statu
 ## What changed
 
 1. **Flag syntax is strict.** Long flags use `--`, short flags use `-`. `-local` becomes `--local` (or `-l`), `-json` becomes `--json` (or `-j`).
-2. **`configv2` is gone; it's called a profile now.** Pass the file with `--profile`. `-configencryptionkey` is now `--key` (`-k`, or `CONFIG_ENCRYPTION_KEY`). A value with a `/` or a `.yaml`, `.yml`, `.json`, `.enc` or `.bin` extension is read as a file; anything else is treated as an RPS profile name.
+2. **`configv2` is gone; it's called a profile now.** Pass the file with `--profile`. `-configencryptionkey` is now `--key` (`-k`, or `CONFIG_ENCRYPTION_KEY`). A value with a `/` or `\` or a `.yaml`, `.yml`, `.json`, `.enc` or `.bin` extension is read as a file; anything else is treated as an RPS profile name.
 3. **"config" now means rpc's own settings.** There is no `--config` flag. A `config.yaml` in the working directory is loaded automatically and any CLI flag can be set there (see the sample [config.yaml](./config.yaml)). Delete it if you don't want values picked up.
 4. **One AMT password flag.** v2's `-password` is now `--password` (or `AMT_PASSWORD`) and also replaces the ACM-only `-amtPassword`.
 
