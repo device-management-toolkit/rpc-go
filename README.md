@@ -101,7 +101,7 @@ Sensitive values (passwords, tokens) can also be provided via environment variab
 You can now supply a single global AMT admin password once via either:
 
 ```
-rpc --amt-password <pass> <command> ...
+rpc --password <pass> <command> ...
 ```
 
 or environment variable:
@@ -111,7 +111,7 @@ set AMT_PASSWORD=<pass>   # Windows PowerShell
 export AMT_PASSWORD=<pass> # Linux/macOS
 ```
 
-All commands that require an AMT password will use this value automatically unless a per-command `--password` is explicitly provided (legacy behavior kept for backward compatibility). The sample config (`config.sample.yaml`) reflects this by using a top-level `amt-password:` key instead of repeating `password:` under each command section.
+All commands that require an AMT password will use this value automatically. In `config.yaml` it is the top-level `password:` key.
 
 ### Windows
 
