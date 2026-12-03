@@ -3413,3 +3413,69 @@ func TestInfoService_SyncDeviceInfoWithResult_VerifiesServerResponse(t *testing.
 		})
 	}
 }
+
+func TestInfoService_syncConnectionType(t *testing.T) {
+	tests := []struct {
+		name    string
+		service InfoService
+		result  *InfoResult
+		want    string
+	}{
+		{name: "no result", want: ""},
+		{name: "remote access status not read", result: &InfoResult{}, want: ""},
+		{
+			name:   "MPS hostname configured",
+			result: &InfoResult{RAS: &amt.RemoteAccessStatus{MPSHostname: "mps.example.com"}},
+			want:   "CIRA",
+		},
+		{
+			name:    "AMT confirmed no MPS",
+			service: InfoService{mpsRead: true},
+			result:  &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:    "Direct",
+		},
+		{
+			name:    "MPS read failed",
+			service: InfoService{mpsRead: true, mpsErr: assert.AnError},
+			result:  &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:    "",
+		},
+		{
+			name:   "MPS not read",
+			result: &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.service.syncConnectionType(tt.result))
+		})
+	}
+}
+
+func TestInfoService_buildDeviceCreatePayload_ConnectionType(t *testing.T) {
+	service := &InfoService{}
+	result := &InfoResult{
+		UUID: "12345678-1234-1234-1234-123456789ABC",
+		RAS:  &amt.RemoteAccessStatus{MPSHostname: "mps.example.com"},
+	}
+
+	body, _, err := service.buildDeviceCreatePayload(result, nil, time.Now())
+	require.NoError(t, err)
+
+	var got map[string]any
+
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "CIRA", got["connectionType"])
+
+	result.RAS = nil
+
+	body, _, err = service.buildDeviceCreatePayload(result, nil, time.Now())
+	require.NoError(t, err)
+
+	got = map[string]any{}
+
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.NotContains(t, got, "connectionType")
+}
