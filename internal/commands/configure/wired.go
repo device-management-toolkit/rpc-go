@@ -6,13 +6,18 @@
 package configure
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/ethernetport"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/elementsettingdata"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ieee8021x"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ipv6portsettings"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/certs"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/commands"
+	localamt "github.com/device-management-toolkit/rpc-go/v2/internal/local/amt"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/amt"
 	log "github.com/sirupsen/logrus"
 )
@@ -43,7 +48,23 @@ type WiredCmd struct {
 	Gateway       string `help:"Default gateway" name:"gateway"`
 	PrimaryDNS    string `help:"Primary DNS server" name:"primarydns"`
 	SecondaryDNS  string `help:"Secondary DNS server" name:"secondarydns"`
+
+	// IPv6 settings
+	IPv6Enabled *bool `help:"Enable or disable AMT IPv6 on the wired port (AMT picks its own addresses)" name:"ipv6"`
+	// IPv6UnsupportedWarnOnly turns "IPv6 not supported" on enable into a
+	// warning. Set by library callers; not a CLI flag.
+	IPv6UnsupportedWarnOnly bool `kong:"-"`
 }
+
+// ipv6AddressWait bounds how long configureIPv6 waits for AMT to report a
+// link-local address after enabling IPv6; ipv6AddressPoll is the interval
+// between reads. Package vars so tests can shorten them.
+var (
+	ipv6AddressWait = 10 * time.Second
+	ipv6AddressPoll = time.Second
+)
+
+var errIPv6Unsupported = errors.New("this device's AMT does not support IPv6 on the wired port")
 
 // AfterApply prints security warnings if sensitive values were passed via CLI flags.
 func (cmd *WiredCmd) AfterApply(amtCommand amt.Interface) error {
@@ -75,10 +96,22 @@ func (cmd *WiredCmd) Validate() error {
 
 	// Validate DHCP vs static IP configuration
 	dhcpEnabled := cmd.DHCPEnabled != nil && *cmd.DHCPEnabled
-	staticIPProvided := cmd.IPAddress != "" || cmd.SubnetMask != "" || cmd.Gateway != "" || cmd.PrimaryDNS != "" || cmd.SecondaryDNS != ""
+	staticIPProvided := cmd.staticIPProvided()
 
-	// Require explicit choice between DHCP or static configuration
+	// Require explicit choice between DHCP or static configuration, unless
+	// this is an IPv6-only request (--ipsync, 802.1x and EA still need an
+	// IPv4 choice).
 	if !dhcpEnabled && !staticIPProvided {
+		if cmd.IPv6Enabled != nil && !cmd.IPSyncEnabled {
+			if !cmd.ieee8021xOrEAProvided() {
+				return nil
+			}
+
+			// Kong fills these from IEEE8021X_*/EA_* environment variables
+			// too, so say where they may have come from.
+			return fmt.Errorf("802.1x/Enterprise Assistant settings (including IEEE8021X_*/EA_* environment variables) require -dhcp or static IP settings")
+		}
+
 		return fmt.Errorf("must specify -dhcp or static IP settings (ipaddress, subnetmask, gateway, primarydns)")
 	}
 
@@ -138,20 +171,72 @@ func (cmd *WiredCmd) Run(ctx *commands.Context) error {
 
 	log.Info("Configuring wired ethernet settings...")
 
-	// Add defer for error cleanup similar to old code
-	defer func() {
-		// If there's an error during 802.1x configuration, clean up certificates
-		// This will be called at the end of the function
-	}()
+	ipv4Requested := cmd.ipv4Requested()
+	if ipv4Requested {
+		wiredPortFound, err := cmd.configureIPv4()
+		if err != nil {
+			if cmd.IPv6Enabled != nil {
+				return fmt.Errorf("%w (IPv6 not changed)", err)
+			}
 
+			return err
+		}
+
+		// No wired port: IPv4 was not applied, so report the IPv6 outcome
+		// (unsupported on enable) unwrapped.
+		if !wiredPortFound {
+			if cmd.IPv6Enabled == nil {
+				return nil
+			}
+
+			return cmd.configureIPv6()
+		}
+	}
+
+	if cmd.IPv6Enabled == nil {
+		return nil
+	}
+
+	if err := cmd.configureIPv6(); err != nil {
+		if ipv4Requested {
+			return fmt.Errorf("wired IPv4 settings were applied, but IPv6 configuration failed: %w", err)
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+// ipv4Requested reports whether --dhcp or a static IP option was given.
+func (cmd *WiredCmd) ipv4Requested() bool {
+	return (cmd.DHCPEnabled != nil && *cmd.DHCPEnabled) || cmd.staticIPProvided()
+}
+
+// staticIPProvided reports whether any static IPv4 option was given.
+func (cmd *WiredCmd) staticIPProvided() bool {
+	return cmd.IPAddress != "" || cmd.SubnetMask != "" || cmd.Gateway != "" || cmd.PrimaryDNS != "" || cmd.SecondaryDNS != ""
+}
+
+// ieee8021xOrEAProvided reports whether any 802.1x or Enterprise Assistant
+// option was given.
+func (cmd *WiredCmd) ieee8021xOrEAProvided() bool {
+	return cmd.IEEE8021xProfileName != "" || cmd.IEEE8021xUsername != "" || cmd.IEEE8021xPassword != "" ||
+		cmd.IEEE8021xAuthenticationProtocol != 0 || cmd.IEEE8021xPrivateKey != "" || cmd.IEEE8021xClientCert != "" ||
+		cmd.IEEE8021xCACert != "" || cmd.EAAddress != "" || cmd.EAUsername != "" || cmd.EAPassword != ""
+}
+
+// configureIPv4 applies the DHCP/static settings and 802.1x to the wired port.
+// It reports false, with no error, when the device has no wired port.
+func (cmd *WiredCmd) configureIPv4() (bool, error) {
 	// Get the current ethernet settings
 	getResponse, err := cmd.WSMan.GetEthernetSettings()
 	if err != nil {
-		return fmt.Errorf("failed to get current ethernet settings: %w", err)
+		return false, fmt.Errorf("failed to get current ethernet settings: %w", err)
 	}
 
 	if len(getResponse) == 0 {
-		return fmt.Errorf("no ethernet settings found")
+		return false, fmt.Errorf("no ethernet settings found")
 	}
 
 	// Pick the wired port by identity, not position: a LAN-less device
@@ -161,7 +246,7 @@ func (cmd *WiredCmd) Run(ctx *commands.Context) error {
 	if !found {
 		log.Warn("Device does not have a wired network adapter; skipping wired network configuration")
 
-		return nil
+		return false, nil
 	}
 
 	// Create the request for the new settings based on current settings
@@ -170,7 +255,7 @@ func (cmd *WiredCmd) Run(ctx *commands.Context) error {
 	// Update the ethernet settings in AMT
 	_, err = cmd.WSMan.PutEthernetSettings(settingsRequest, settingsRequest.InstanceID)
 	if err != nil {
-		return fmt.Errorf("failed to configure ethernet settings: %w", err)
+		return false, fmt.Errorf("failed to configure ethernet settings: %w", err)
 	}
 
 	// For now, disable any existing 802.1x profile (simple implementation)
@@ -184,13 +269,13 @@ func (cmd *WiredCmd) Run(ctx *commands.Context) error {
 	if cmd.IEEE8021xProfileName == "" {
 		log.Info("Wired settings configured successfully")
 
-		return nil
+		return true, nil
 	}
 
 	// Configure 802.1x
 	err = cmd.configure8021x()
 	if err != nil {
-		return fmt.Errorf("failed to configure 802.1x: %w", err)
+		return false, fmt.Errorf("failed to configure 802.1x: %w", err)
 	}
 
 	// TODO: Implement Enterprise Assistant configuration if EA settings are provided
@@ -200,7 +285,7 @@ func (cmd *WiredCmd) Run(ctx *commands.Context) error {
 
 	log.Info("Wired settings configured with 802.1x successfully")
 
-	return nil
+	return true, nil
 }
 
 // findWiredPort returns the first AMT_EthernetPortSettings entry that is not
@@ -362,4 +447,117 @@ func (cmd *WiredCmd) configure8021x() error {
 	log.Infof("Successfully configured 802.1x profile: %s", cmd.IEEE8021xProfileName)
 
 	return nil
+}
+
+// configureIPv6 enables or disables AMT IPv6 on the wired port. After enabling
+// it waits for AMT to report a link-local address and logs the addresses.
+func (cmd *WiredCmd) configureIPv6() error {
+	enable := *cmd.IPv6Enabled
+
+	association, err := cmd.WSMan.GetWiredIPv6Association()
+	if errors.Is(err, localamt.ErrIPv6NotSupported) {
+		if !enable {
+			return nil
+		}
+
+		if cmd.IPv6UnsupportedWarnOnly {
+			log.Warn(errIPv6Unsupported.Error())
+
+			return nil
+		}
+
+		return errIPv6Unsupported
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to read AMT wired IPv6 state: %w", err)
+	}
+
+	// IsCurrent Unknown matches neither state, so it is always Put.
+	if enable && association.IsCurrent == elementsettingdata.IsCurrentCurrent {
+		log.Info("AMT wired IPv6 is already enabled")
+
+		settings, err := cmd.WSMan.GetWiredIPv6Settings()
+		if err != nil {
+			warnIPv6AddressRead(err)
+
+			return nil
+		}
+
+		logIPv6Addresses(ipv6portsettings.ParseAddressInfo(settings.CurrentAddressInfo))
+
+		return nil
+	}
+
+	if !enable && association.IsCurrent == elementsettingdata.IsCurrentNotCurrent {
+		log.Info("AMT wired IPv6 is already disabled")
+
+		return nil
+	}
+
+	if err := cmd.WSMan.SetWiredIPv6Association(association, enable); err != nil {
+		return fmt.Errorf("failed to update AMT wired IPv6 state: %w", err)
+	}
+
+	if !enable {
+		log.Info("AMT wired IPv6 disabled")
+
+		return nil
+	}
+
+	cmd.waitForIPv6Addresses()
+
+	return nil
+}
+
+// waitForIPv6Addresses polls the wired IPv6 settings until a link-local
+// address appears or ipv6AddressWait passes, then logs what AMT holds. The
+// addresses are informational: IPv6 is already enabled, so a failed read only
+// warns.
+func (cmd *WiredCmd) waitForIPv6Addresses() {
+	deadline := time.Now().Add(ipv6AddressWait)
+
+	for {
+		settings, err := cmd.WSMan.GetWiredIPv6Settings()
+		if err != nil {
+			warnIPv6AddressRead(err)
+
+			return
+		}
+
+		addresses := ipv6portsettings.ParseAddressInfo(settings.CurrentAddressInfo)
+		if hasLinkLocalAddress(addresses) {
+			logIPv6Addresses(addresses)
+
+			return
+		}
+
+		if !time.Now().Before(deadline) {
+			log.Warn("AMT IPv6 is enabled; addresses have not appeared yet")
+
+			return
+		}
+
+		time.Sleep(ipv6AddressPoll)
+	}
+}
+
+func warnIPv6AddressRead(err error) {
+	log.Warnf("Could not read AMT wired IPv6 addresses: %v", err)
+}
+
+func hasLinkLocalAddress(addresses []ipv6portsettings.AddressInfo) bool {
+	for _, address := range addresses {
+		if address.Type == ipv6portsettings.AddressTypeLinkLocal {
+			return true
+		}
+	}
+
+	return false
+}
+
+func logIPv6Addresses(addresses []ipv6portsettings.AddressInfo) {
+	for _, address := range addresses {
+		log.Infof("%s (%s, %s)", address.Address, address.Type, address.State)
+	}
 }

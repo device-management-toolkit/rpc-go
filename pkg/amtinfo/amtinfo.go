@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ipv6portsettings"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/commands"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/amt"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
@@ -28,6 +29,13 @@ type UserCert = commands.UserCert
 // ProxyAccessPoint is an HTTP proxy access point configured in AMT, listed in
 // Result.ProxyAccessPoints.
 type ProxyAccessPoint = commands.ProxyAccessPoint
+
+// WiredIPv6Status is the IPv6 state of the wired AMT interface, in Result.WiredIPv6.
+type WiredIPv6Status = commands.WiredIPv6Status
+
+// AddressInfo is an IPv6 address AMT holds on the wired interface, with its
+// type and state, listed in WiredIPv6Status.Addresses.
+type AddressInfo = ipv6portsettings.AddressInfo
 
 // TEPInfo is the Intel Trusted Endpoint Provisioning (TEP) status, in Result.TEP.
 type TEPInfo = commands.TEPInfo
@@ -86,11 +94,14 @@ type Options struct {
 	UserCertificates bool
 	// Proxy reads the HTTP proxy access points configured in AMT.
 	Proxy bool
+	// IPv6 reads whether IPv6 is supported and enabled on the wired AMT
+	// interface and, when enabled, the addresses AMT holds, in Result.WiredIPv6.
+	IPv6 bool
 	// All reads everything, including certificate hashes and user certificates.
 	All bool
 
 	// AMTPassword is the AMT admin password for the reads that go over WSMAN:
-	// the MPS details of RemoteAccess, UserCertificates and Proxy. These need
+	// the MPS details of RemoteAccess, UserCertificates, Proxy and IPv6. These need
 	// an activated device. Optional: if empty, they use the Local System
 	// Account. Get never prompts for it.
 	AMTPassword string
@@ -238,6 +249,7 @@ func newCommand(opts Options) (*commands.AmtInfoCmd, *commands.Context) {
 		Cert:         opts.CertificateHashes,
 		UserCert:     opts.UserCertificates,
 		Proxy:        opts.Proxy,
+		IPv6:         opts.IPv6,
 		All:          opts.All,
 	}
 

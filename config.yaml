@@ -100,6 +100,8 @@ configure:
     eaAddress: ""                        # Enterprise Assistant (future)
     eaUsername: ""
     eaPassword: ""
+    # Setting ipv6 here applies it to every `configure wired` run.
+    # ipv6: true                         # enable (true) or disable (false) AMT wired IPv6
 
   # --- Wireless (WiFi) ---
   wireless:

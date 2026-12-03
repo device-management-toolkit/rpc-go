@@ -504,8 +504,10 @@ func (po *ProfileOrchestrator) executeWiredNetworkConfiguration() error {
 	wired := po.profile.Configuration.Network.Wired
 
 	// Check if wired configuration is needed
-	if wired.IPAddress == "" && !wired.DHCPEnabled &&
-		wired.PrimaryDNS == "" && wired.SecondaryDNS == "" {
+	ipv4Requested := wired.IPAddress != "" || wired.DHCPEnabled ||
+		wired.PrimaryDNS != "" || wired.SecondaryDNS != ""
+
+	if !ipv4Requested && wired.IPv6Enabled == nil {
 		log.Info("No wired network configuration specified, skipping")
 
 		return nil
@@ -516,17 +518,28 @@ func (po *ProfileOrchestrator) executeWiredNetworkConfiguration() error {
 	// DHCP sets only DHCPEnabled, as the old CLI step got only --dhcp; a static
 	// profile copies its address fields and leaves DHCPEnabled nil. IP sync,
 	// 802.1x and EA fields stay unset because the old CLI step never got them.
+	// An IPv6-only profile sets no IPv4 option, so the IPv4 settings are left
+	// as they are.
 	var opts configure.WiredOptions
 
-	if wired.DHCPEnabled {
+	switch {
+	case wired.DHCPEnabled:
 		dhcp := true
 		opts.DHCPEnabled = &dhcp
-	} else {
+	case ipv4Requested:
 		opts.IPAddress = wired.IPAddress
 		opts.SubnetMask = wired.SubnetMask
 		opts.Gateway = wired.DefaultGateway
 		opts.PrimaryDNS = wired.PrimaryDNS
 		opts.SecondaryDNS = wired.SecondaryDNS
+	}
+
+	// A profile is applied across a fleet, so an AMT without IPv6 support
+	// only warns. Profiles without ipv6Enabled leave both fields zero.
+	if wired.IPv6Enabled != nil {
+		ipv6 := *wired.IPv6Enabled
+		opts.IPv6Enabled = &ipv6
+		opts.IPv6UnsupportedWarnOnly = true
 	}
 
 	// The AMT password is the current po.stepPassword() the fallback wrapper

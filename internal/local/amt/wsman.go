@@ -34,6 +34,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/wifiportconfiguration"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/concrete"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/credential"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/elementsettingdata"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/kvm"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/models"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/wifi"
@@ -41,6 +42,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/hostbasedsetup"
 	ipshttp "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/http"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ieee8021x"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ipv6portsettings"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/optin"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/interfaces"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
@@ -444,6 +446,107 @@ func (g *GoWSMANMessages) GetEthernetSettings() ([]ethernetport.SettingsResponse
 
 func (g *GoWSMANMessages) PutEthernetSettings(ethernetPortSettings ethernetport.SettingsRequest, instanceId string) (ethernetport.Response, error) {
 	return g.wsmanMessages.AMT.EthernetPortSettings.Put(instanceId, ethernetPortSettings)
+}
+
+// ErrIPv6NotSupported reports that AMT exposes no IPv6 settings for the wired
+// interface (no CIM_ElementSettingData associates the wired CIM_EthernetPort
+// with an IPS_IPv6PortSettings instance).
+var ErrIPv6NotSupported = errors.New("IPv6 is not supported on the wired AMT interface")
+
+// errTooManyPullPages reports a CIM_ElementSettingData enumeration that never
+// reached EndOfSequence within maxElementSettingDataPages pulls.
+var errTooManyPullPages = errors.New("CIM_ElementSettingData enumeration did not end")
+
+const (
+	// maxElementSettingDataPages bounds the Pull loop. AMT pages this class
+	// (33 items came back as 17 + 16), so a few pages are normal.
+	maxElementSettingDataPages = 50
+	wiredEthernetPortDeviceID  = "Intel(r) AMT Ethernet Port 0"
+	cimEthernetPortClass       = "CIM_EthernetPort"
+)
+
+// GetWiredIPv6Association returns the CIM_ElementSettingData that ties the
+// wired CIM_EthernetPort to its IPS_IPv6PortSettings. Its IsCurrent field is
+// the wired IPv6 enable state. It returns ErrIPv6NotSupported when no such
+// association exists.
+func (g *GoWSMANMessages) GetWiredIPv6Association() (elementsettingdata.ElementSettingData, error) {
+	response, err := g.wsmanMessages.CIM.ElementSettingData.Enumerate()
+	if err != nil {
+		return elementsettingdata.ElementSettingData{}, err
+	}
+
+	enumerationContext := response.Body.EnumerateResponse.EnumerationContext
+
+	var items []elementsettingdata.ElementSettingData
+
+	for page := 0; ; page++ {
+		if page == maxElementSettingDataPages {
+			return elementsettingdata.ElementSettingData{}, fmt.Errorf("%w after %d pages", errTooManyPullPages, maxElementSettingDataPages)
+		}
+
+		response, err = g.wsmanMessages.CIM.ElementSettingData.Pull(enumerationContext)
+		if err != nil {
+			return elementsettingdata.ElementSettingData{}, err
+		}
+
+		pull := response.Body.PullResponse
+		items = append(items, pull.Items...)
+
+		if pull.EndOfSequence.Local != "" {
+			break
+		}
+
+		if pull.EnumerationContext != "" {
+			enumerationContext = pull.EnumerationContext
+		}
+	}
+
+	for _, item := range items {
+		if isWiredIPv6Association(item) {
+			return item, nil
+		}
+	}
+
+	return elementsettingdata.ElementSettingData{}, ErrIPv6NotSupported
+}
+
+func isWiredIPv6Association(item elementsettingdata.ElementSettingData) bool {
+	managed := item.ManagedElement.ReferenceParameters
+	if !strings.HasSuffix(managed.ResourceURI, cimEthernetPortClass) ||
+		!strings.HasSuffix(item.SettingData.ReferenceParameters.ResourceURI, ipv6portsettings.IPSIPv6PortSettings) {
+		return false
+	}
+
+	for _, selector := range managed.SelectorSet.Selectors {
+		if selector.Name == "DeviceID" && selector.Text == wiredEthernetPortDeviceID {
+			return true
+		}
+	}
+
+	return false
+}
+
+// SetWiredIPv6Association enables or disables wired IPv6 by Putting the
+// association back with IsCurrent set to Current or NotCurrent.
+func (g *GoWSMANMessages) SetWiredIPv6Association(item elementsettingdata.ElementSettingData, enabled bool) error {
+	item.IsCurrent = elementsettingdata.IsCurrentNotCurrent
+	if enabled {
+		item.IsCurrent = elementsettingdata.IsCurrentCurrent
+	}
+
+	_, err := g.wsmanMessages.CIM.ElementSettingData.Put(item)
+
+	return err
+}
+
+// GetWiredIPv6Settings returns the IPS_IPv6PortSettings of the wired interface.
+func (g *GoWSMANMessages) GetWiredIPv6Settings() (ipv6portsettings.IPv6PortSettings, error) {
+	response, err := g.wsmanMessages.IPS.IPv6PortSettings.GetByInstanceID(ipv6portsettings.WiredInstanceID)
+	if err != nil {
+		return ipv6portsettings.IPv6PortSettings{}, err
+	}
+
+	return response.Body.GetResponse, nil
 }
 
 func (g *GoWSMANMessages) DeletePublicPrivateKeyPair(instanceId string) error {

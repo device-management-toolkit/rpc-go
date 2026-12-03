@@ -29,10 +29,21 @@ type WiredOptions struct {
 	Gateway                         string
 	PrimaryDNS                      string
 	SecondaryDNS                    string
+	// IPv6Enabled enables (true) or disables (false) AMT IPv6 on the wired
+	// port; nil leaves it unchanged.
+	IPv6Enabled *bool
+	// IPv6UnsupportedWarnOnly logs a warning instead of failing when enabling
+	// IPv6 on an AMT that does not support it.
+	IPv6UnsupportedWarnOnly bool
 }
 
 // ConfigureWired configures wired ethernet settings on the AMT device.
 func ConfigureWired(opts WiredOptions) error {
+	return run(newWiredCmd(opts), opts.BaseOptions)
+}
+
+// newWiredCmd builds the internal command from opts.
+func newWiredCmd(opts WiredOptions) *internalcfg.WiredCmd {
 	cmd := &internalcfg.WiredCmd{}
 	cmd.IEEE8021xProfileName = opts.IEEE8021xProfileName
 	cmd.IEEE8021xUsername = opts.IEEE8021xUsername
@@ -51,6 +62,8 @@ func ConfigureWired(opts WiredOptions) error {
 	cmd.Gateway = opts.Gateway
 	cmd.PrimaryDNS = opts.PrimaryDNS
 	cmd.SecondaryDNS = opts.SecondaryDNS
+	cmd.IPv6Enabled = opts.IPv6Enabled
+	cmd.IPv6UnsupportedWarnOnly = opts.IPv6UnsupportedWarnOnly
 
-	return run(cmd, opts.BaseOptions)
+	return cmd
 }

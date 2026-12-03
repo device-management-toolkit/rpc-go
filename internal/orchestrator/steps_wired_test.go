@@ -66,9 +66,12 @@ func TestExecuteWiredNetworkConfiguration_MapsOptions(t *testing.T) {
 	}
 
 	dhcp := true
+	ipv6On, ipv6Off := true, false
 
 	// The old step sent only --dhcp, or the non-empty static flags. It never
-	// sent --ipsync, 802.1x or EA flags, so those fields stay zero.
+	// sent --ipsync, 802.1x or EA flags, so those fields stay zero. Profiles
+	// without ipv6Enabled leave both IPv6 fields zero, so their options are
+	// unchanged.
 	tests := []struct {
 		name  string
 		wired config.Wired
@@ -129,6 +132,56 @@ func TestExecuteWiredNetworkConfiguration_MapsOptions(t *testing.T) {
 			wired: config.Wired{SecondaryDNS: "1.0.0.1"},
 			want: func(skip bool) configure.WiredOptions {
 				return configure.WiredOptions{BaseOptions: base(skip), SecondaryDNS: "1.0.0.1"}
+			},
+		},
+		{
+			// IPv6 only: no IPv4 option is set, and an AMT without IPv6
+			// support only warns.
+			name:  "IPv6 only, enable",
+			wired: config.Wired{IPv6Enabled: &ipv6On},
+			want: func(skip bool) configure.WiredOptions {
+				return configure.WiredOptions{BaseOptions: base(skip), IPv6Enabled: &ipv6On, IPv6UnsupportedWarnOnly: true}
+			},
+		},
+		{
+			name:  "IPv6 only, disable",
+			wired: config.Wired{IPv6Enabled: &ipv6Off},
+			want: func(skip bool) configure.WiredOptions {
+				return configure.WiredOptions{BaseOptions: base(skip), IPv6Enabled: &ipv6Off, IPv6UnsupportedWarnOnly: true}
+			},
+		},
+		{
+			// Mask and gateway alone do not make an IPv4 request, so they
+			// are not copied next to IPv6.
+			name: "IPv6 with mask and gateway only",
+			wired: config.Wired{
+				IPv6Enabled: &ipv6On, SubnetMask: "255.255.255.0", DefaultGateway: "192.168.1.1", IPSyncEnabled: true,
+			},
+			want: func(skip bool) configure.WiredOptions {
+				return configure.WiredOptions{BaseOptions: base(skip), IPv6Enabled: &ipv6On, IPv6UnsupportedWarnOnly: true}
+			},
+		},
+		{
+			name:  "DHCP and IPv6",
+			wired: config.Wired{DHCPEnabled: true, IPv6Enabled: &ipv6On},
+			want: func(skip bool) configure.WiredOptions {
+				return configure.WiredOptions{
+					BaseOptions: base(skip), DHCPEnabled: &dhcp, IPv6Enabled: &ipv6On, IPv6UnsupportedWarnOnly: true,
+				}
+			},
+		},
+		{
+			name: "static and IPv6",
+			wired: config.Wired{
+				IPv6Enabled: &ipv6On, IPAddress: "192.168.1.10", SubnetMask: "255.255.255.0",
+				DefaultGateway: "192.168.1.1", PrimaryDNS: "8.8.8.8", SecondaryDNS: "8.8.4.4",
+			},
+			want: func(skip bool) configure.WiredOptions {
+				return configure.WiredOptions{
+					BaseOptions: base(skip), IPAddress: "192.168.1.10", SubnetMask: "255.255.255.0",
+					Gateway: "192.168.1.1", PrimaryDNS: "8.8.8.8", SecondaryDNS: "8.8.4.4",
+					IPv6Enabled: &ipv6On, IPv6UnsupportedWarnOnly: true,
+				}
 			},
 		},
 	}

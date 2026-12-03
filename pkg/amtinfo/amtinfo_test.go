@@ -244,6 +244,15 @@ func TestMatchPermissions(t *testing.T) {
 	}
 }
 
+// The public aliases let callers name Result.WiredIPv6 and its addresses
+// without importing internal packages.
+func TestWiredIPv6Aliases(t *testing.T) {
+	status := WiredIPv6Status{Supported: true, Enabled: true, Addresses: []AddressInfo{{Address: "fe80::1"}}}
+	result := Result{WiredIPv6: &status}
+
+	assert.Equal(t, "fe80::1", result.WiredIPv6.Addresses[0].Address)
+}
+
 func TestNewCommand_MapsOptions(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -268,6 +277,7 @@ func TestNewCommand_MapsOptions(t *testing.T) {
 		{name: "CertificateHashes", opts: Options{CertificateHashes: true}, wantCmd: commands.AmtInfoCmd{Cert: true}},
 		{name: "UserCertificates", opts: Options{UserCertificates: true}, wantCmd: commands.AmtInfoCmd{UserCert: true}},
 		{name: "Proxy", opts: Options{Proxy: true}, wantCmd: commands.AmtInfoCmd{Proxy: true}},
+		{name: "IPv6", opts: Options{IPv6: true}, wantCmd: commands.AmtInfoCmd{IPv6: true}},
 		{name: "All", opts: Options{All: true}, wantCmd: commands.AmtInfoCmd{All: true}},
 		{name: "AMTPassword", opts: Options{AMTPassword: "amt-pass"}, wantCtx: commands.Context{AMTPassword: "amt-pass"}},
 		{name: "SkipAMTCertCheck", opts: Options{SkipAMTCertCheck: true}, wantCtx: commands.Context{SkipAMTCertCheck: true}},

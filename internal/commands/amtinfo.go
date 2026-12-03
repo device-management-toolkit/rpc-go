@@ -30,6 +30,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/amterror"
 	cimkvm "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/kvm"
 	ipshttp "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/http"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ipv6portsettings"
 	ipsoptin "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/optin"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/certs"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/device"
@@ -258,6 +259,9 @@ type AmtInfoCmd struct {
 	// Proxy flags
 	Proxy bool `help:"Show HTTP Proxy Configuration (requires WSMAN)" name:"proxy"`
 
+	// IPv6 flags
+	IPv6 bool `help:"Show wired IPv6 status (requires WSMAN)" name:"ipv6"`
+
 	// Special flags
 	All bool `help:"Show All AMT Information" short:"A"`
 
@@ -307,7 +311,7 @@ func (cmd *AmtInfoCmd) Validate(kctx *kong.Context) error {
 // HasNoFlagsSet checks if no specific flags are set (meaning show all)
 func (cmd *AmtInfoCmd) HasNoFlagsSet() bool {
 	return !cmd.SerialNumber && !cmd.Ver && !cmd.Bld && !cmd.Sku && !cmd.UUID && !cmd.UPID && !cmd.TEP && !cmd.Mode && !cmd.ProvState && !cmd.DNS &&
-		!cmd.Cert && !cmd.UserCert && !cmd.Ras && !cmd.Lan && !cmd.Hostname && !cmd.OpState && !cmd.Proxy
+		!cmd.Cert && !cmd.UserCert && !cmd.Ras && !cmd.Lan && !cmd.Hostname && !cmd.OpState && !cmd.Proxy && !cmd.IPv6
 }
 
 // Run executes the amtinfo command
@@ -513,6 +517,7 @@ type InfoResult struct {
 	CertificateHashes map[string]amt.CertHashEntry `json:"certificateHashes,omitempty"`
 	UserCerts         map[string]UserCert          `json:"userCerts,omitempty"`
 	ProxyAccessPoints *[]ProxyAccessPoint          `json:"proxyAccessPoints,omitempty"`
+	WiredIPv6         *WiredIPv6Status             `json:"wiredIPv6,omitempty"`
 	HECIAvailable     *bool                        `json:"heciAvailable,omitempty"`
 	// WSMANUnavailable is the short reason WSMAN-backed fields could not be read.
 	WSMANUnavailable string `json:"wsmanUnavailable,omitempty"`
@@ -2016,8 +2021,8 @@ func (s *InfoService) collectAMTInfo(cmd *AmtInfoCmd, postActivation bool) (*Inf
 		}
 	}
 
-	// Ensure WSMAN client is set up once for any operations that need it (RAS, UserCert, Proxy)
-	if s.heciAvailable && (showAll || cmd.Ras || cmd.UserCert || cmd.Proxy) {
+	// Ensure WSMAN client is set up once for any operations that need it (RAS, UserCert, Proxy, IPv6)
+	if s.heciAvailable && (showAll || cmd.Ras || cmd.UserCert || cmd.Proxy || cmd.IPv6) {
 		if controlMode == -1 {
 			controlMode, controlModeErr = s.amtCommand.GetControlMode()
 		}
@@ -2100,6 +2105,20 @@ func (s *InfoService) collectAMTInfo(cmd *AmtInfoCmd, postActivation bool) (*Inf
 				log.Debug("Failed to get HTTP proxy access points: ", err)
 			} else {
 				result.ProxyAccessPoints = &proxies
+			}
+		}
+	}
+
+	// Get wired IPv6 status (requires WSMAN/HECI). A sync never sends it, so
+	// it is not read then. Only an explicit --ipv6 or --all reports a failed
+	// read as a WSMAN failure; the default view leaves it out silently.
+	if (showAll || cmd.IPv6) && !cmd.Sync {
+		if s.heciAvailable {
+			status, err := s.getWiredIPv6Status(cmd.IPv6 || cmd.All)
+			if err != nil {
+				log.Debug("Failed to get wired IPv6 status: ", err)
+			} else {
+				result.WiredIPv6 = &status
 			}
 		}
 	}
@@ -2266,6 +2285,21 @@ func (s *InfoService) OutputTable(w io.Writer, result *InfoResult, cmd *AmtInfoC
 		add("Wired Adapter", "-l", "AMT IP Address", result.WiredAdapter.IPAddress)
 		add("Wired Adapter", "-l", "OS IP Address", result.WiredAdapter.OsIPAddress)
 		add("Wired Adapter", "-l", "MAC Address", result.WiredAdapter.MACAddress)
+	}
+
+	// --- Wired IPv6 ---
+	if showAll || cmd.IPv6 {
+		if result.WiredIPv6 != nil {
+			add(wiredIPv6Title, "--ipv6", "IPv6", wiredIPv6StateValue(result.WiredIPv6))
+
+			for _, a := range result.WiredIPv6.Addresses {
+				add(wiredIPv6Title, "--ipv6", a.Address, wiredIPv6AddressDetail(a))
+			}
+		} else if (cmd.IPv6 || cmd.All) && result.WSMANUnavailable != "" {
+			add(wiredIPv6Title, "--ipv6", "Unavailable", result.WSMANUnavailable)
+		} else if cmd.IPv6 || cmd.All {
+			add(wiredIPv6Title, "--ipv6", "Unavailable", wiredIPv6ReadFailed)
+		}
 	}
 
 	// --- Wireless Adapter ---
@@ -2496,6 +2530,7 @@ func (s *InfoService) OutputText(w io.Writer, result *InfoResult, cmd *AmtInfoCm
 	rasSec := buildRASSection(result, cmd, showAll)
 	proxySec := buildProxySection(result, cmd, showAll, s.heciAvailable)
 	wiredSec := buildWiredSection(result, cmd, showAll, false)
+	ipv6Sec := buildWiredIPv6Section(result, cmd, showAll, s.heciAvailable)
 	wirelessSec := buildWirelessSection(result, cmd, showAll, false)
 	upidSec := buildUPIDSection(result, cmd, showAll)
 	tepSec := buildTEPSection(result, cmd, showAll)
@@ -2504,7 +2539,7 @@ func (s *InfoService) OutputText(w io.Writer, result *InfoResult, cmd *AmtInfoCm
 	// Only use boxed two-column layout when the terminal is wide enough AND
 	// both sides have content to display. Otherwise fall through to single-column.
 	leftHasContent := deviceSec != "" || upidSec != "" || tepSec != "" || rasSec != "" || proxySec != ""
-	rightHasContent := wiredSec != "" || wirelessSec != ""
+	rightHasContent := wiredSec != "" || ipv6Sec != "" || wirelessSec != ""
 
 	termW := getTerminalWidth()
 
@@ -2524,7 +2559,7 @@ func (s *InfoService) OutputText(w io.Writer, result *InfoResult, cmd *AmtInfoCm
 		wirelessBoxed := buildWirelessSection(result, cmd, showAll, true)
 
 		left = strings.Trim(deviceBoxed+upidSec+tepSec+rasSec+proxySec, "\n")
-		right = strings.Trim(wiredBoxed+wirelessBoxed, "\n")
+		right = strings.Trim(wiredBoxed+ipv6Sec+wirelessBoxed, "\n")
 
 		// Baseline colWidth from upper content (+2 for Padding(1, 1) horizontal).
 		upperContentW := maxInt(lipgloss.Width(left), lipgloss.Width(right))
@@ -2581,6 +2616,7 @@ func (s *InfoService) OutputText(w io.Writer, result *InfoResult, cmd *AmtInfoCm
 		b.WriteString(rasSec)
 		b.WriteString(proxySec)
 		b.WriteString(wiredSec)
+		b.WriteString(ipv6Sec)
 		b.WriteString(wirelessSec)
 		b.WriteString(upidSec)
 		b.WriteString(tepSec)
@@ -2756,6 +2792,67 @@ func buildWirelessSection(result *InfoResult, cmd *AmtInfoCmd, showAll, boxed bo
 	b.WriteString(renderInfoRow("MAC Address", result.WirelessAdapter.MACAddress))
 
 	return b.String()
+}
+
+const (
+	wiredIPv6Title      = "Wired IPv6"
+	wiredIPv6ReadFailed = "IPv6 status could not be retrieved"
+)
+
+// buildWiredIPv6Section renders whether wired IPv6 is enabled and the
+// addresses AMT holds, one row per address.
+func buildWiredIPv6Section(result *InfoResult, cmd *AmtInfoCmd, showAll, heciAvailable bool) string {
+	if !showAll && !cmd.IPv6 {
+		return ""
+	}
+
+	if result.WiredIPv6 != nil {
+		var b strings.Builder
+
+		b.WriteString(renderInfoHeader(wiredIPv6Title))
+		b.WriteString(renderInfoRow("IPv6", wiredIPv6StateValue(result.WiredIPv6)))
+
+		for _, a := range result.WiredIPv6.Addresses {
+			// Addresses can exceed the fixed label width, so they go in the value column.
+			b.WriteString(renderInfoRow("Address", a.Address+" "+infoDimStyle.Render("("+wiredIPv6AddressDetail(a)+")")))
+		}
+
+		return b.String()
+	}
+
+	// A failed read is only surfaced when the user explicitly asked for it
+	// (--ipv6 or -A). The default "show all" view hides it.
+	if !cmd.IPv6 && !cmd.All {
+		return ""
+	}
+
+	// Without HECI/admin, WSMAN can't run; the top-of-output banner explains it.
+	if !heciAvailable {
+		return ""
+	}
+
+	if result.WSMANUnavailable != "" {
+		return renderInfoHeader(wiredIPv6Title) +
+			infoIndent + infoYellowStyle.Render(unavailableValue(result.WSMANUnavailable)) + "\n"
+	}
+
+	return renderInfoHeader(wiredIPv6Title) +
+		infoIndent + infoRedStyle.Render(wiredIPv6ReadFailed) + "\n"
+}
+
+func wiredIPv6StateValue(status *WiredIPv6Status) string {
+	switch {
+	case !status.Supported:
+		return "Not supported"
+	case status.Enabled:
+		return "Enabled"
+	default:
+		return "Disabled"
+	}
+}
+
+func wiredIPv6AddressDetail(a ipv6portsettings.AddressInfo) string {
+	return a.Type.String() + ", " + a.State.String()
 }
 
 func buildProxySection(result *InfoResult, cmd *AmtInfoCmd, showAll, heciAvailable bool) string {
@@ -3184,6 +3281,27 @@ func (s *InfoService) getMPSInfoFromWSMAN() (hostname string, port int, err erro
 	}
 
 	return s.mpsHostname, s.mpsPort, nil
+}
+
+// getWiredIPv6Status reads the wired IPv6 status via WSMAN. Only a requested
+// read records a failure as a WSMAN failure, which marks every WSMAN-backed
+// field unavailable.
+func (s *InfoService) getWiredIPv6Status(requested bool) (WiredIPv6Status, error) {
+	if s.wsman == nil {
+		return WiredIPv6Status{}, fmt.Errorf("WSMAN client not available")
+	}
+
+	status, err := ReadWiredIPv6Status(s.wsman)
+	if err != nil {
+		err = fmt.Errorf("failed to get wired IPv6 status: %w", err)
+		if requested {
+			return WiredIPv6Status{}, s.wsmanFailed(err)
+		}
+
+		return WiredIPv6Status{}, err
+	}
+
+	return status, nil
 }
 
 // getProxyAccessPoints retrieves HTTP proxy access points via WSMAN.

@@ -29,12 +29,14 @@ import (
 	wifiportconfiguration "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/wifiportconfiguration"
 	concrete "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/concrete"
 	credential "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/credential"
+	elementsettingdata "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/elementsettingdata"
 	kvm "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/kvm"
 	models "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/models"
 	wifi "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/cim/wifi"
 	hostbasedsetup "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/hostbasedsetup"
 	http "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/http"
 	ieee8021x "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ieee8021x"
+	ipv6portsettings "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ipv6portsettings"
 	optin "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/optin"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -507,6 +509,21 @@ func (mr *MockWSMANerMockRecorder) GetIpsOptInService() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetIpsOptInService", reflect.TypeOf((*MockWSMANer)(nil).GetIpsOptInService))
 }
 
+// GetKVMRedirectionSAP mocks base method.
+func (m *MockWSMANer) GetKVMRedirectionSAP() (kvm.Response, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetKVMRedirectionSAP")
+	ret0, _ := ret[0].(kvm.Response)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetKVMRedirectionSAP indicates an expected call of GetKVMRedirectionSAP.
+func (mr *MockWSMANerMockRecorder) GetKVMRedirectionSAP() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetKVMRedirectionSAP", reflect.TypeOf((*MockWSMANer)(nil).GetKVMRedirectionSAP))
+}
+
 // GetLowAccuracyTimeSynch mocks base method.
 func (m *MockWSMANer) GetLowAccuracyTimeSynch() (timesynchronization.Response, error) {
 	m.ctrl.T.Helper()
@@ -625,6 +642,36 @@ func (m *MockWSMANer) GetWiFiSettings() ([]wifi.WiFiEndpointSettingsResponse, er
 func (mr *MockWSMANerMockRecorder) GetWiFiSettings() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWiFiSettings", reflect.TypeOf((*MockWSMANer)(nil).GetWiFiSettings))
+}
+
+// GetWiredIPv6Association mocks base method.
+func (m *MockWSMANer) GetWiredIPv6Association() (elementsettingdata.ElementSettingData, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWiredIPv6Association")
+	ret0, _ := ret[0].(elementsettingdata.ElementSettingData)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetWiredIPv6Association indicates an expected call of GetWiredIPv6Association.
+func (mr *MockWSMANerMockRecorder) GetWiredIPv6Association() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWiredIPv6Association", reflect.TypeOf((*MockWSMANer)(nil).GetWiredIPv6Association))
+}
+
+// GetWiredIPv6Settings mocks base method.
+func (m *MockWSMANer) GetWiredIPv6Settings() (ipv6portsettings.IPv6PortSettings, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWiredIPv6Settings")
+	ret0, _ := ret[0].(ipv6portsettings.IPv6PortSettings)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetWiredIPv6Settings indicates an expected call of GetWiredIPv6Settings.
+func (mr *MockWSMANerMockRecorder) GetWiredIPv6Settings() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWiredIPv6Settings", reflect.TypeOf((*MockWSMANer)(nil).GetWiredIPv6Settings))
 }
 
 // HostBasedSetupService mocks base method.
@@ -865,21 +912,6 @@ func (mr *MockWSMANerMockRecorder) RequestKVMStateChange(requestedState any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestKVMStateChange", reflect.TypeOf((*MockWSMANer)(nil).RequestKVMStateChange), requestedState)
 }
 
-// GetKVMRedirectionSAP mocks base method.
-func (m *MockWSMANer) GetKVMRedirectionSAP() (kvm.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetKVMRedirectionSAP")
-	ret0, _ := ret[0].(kvm.Response)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetKVMRedirectionSAP indicates an expected call of GetKVMRedirectionSAP.
-func (mr *MockWSMANerMockRecorder) GetKVMRedirectionSAP() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetKVMRedirectionSAP", reflect.TypeOf((*MockWSMANer)(nil).GetKVMRedirectionSAP))
-}
-
 // RequestRedirectionStateChange mocks base method.
 func (m *MockWSMANer) RequestRedirectionStateChange(requestedState redirection.RequestedState) (redirection.Response, error) {
 	m.ctrl.T.Helper()
@@ -938,6 +970,20 @@ func (m *MockWSMANer) SetIPSIEEE8021xCertificates(serverCertificateIssuer, clien
 func (mr *MockWSMANerMockRecorder) SetIPSIEEE8021xCertificates(serverCertificateIssuer, clientCertificate any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetIPSIEEE8021xCertificates", reflect.TypeOf((*MockWSMANer)(nil).SetIPSIEEE8021xCertificates), serverCertificateIssuer, clientCertificate)
+}
+
+// SetWiredIPv6Association mocks base method.
+func (m *MockWSMANer) SetWiredIPv6Association(item elementsettingdata.ElementSettingData, enabled bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetWiredIPv6Association", item, enabled)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetWiredIPv6Association indicates an expected call of SetWiredIPv6Association.
+func (mr *MockWSMANerMockRecorder) SetWiredIPv6Association(item, enabled any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetWiredIPv6Association", reflect.TypeOf((*MockWSMANer)(nil).SetWiredIPv6Association), item, enabled)
 }
 
 // SetupMEBX mocks base method.
