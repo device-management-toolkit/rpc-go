@@ -361,7 +361,7 @@ func (cmd *ActivateCmd) runHttpProfileFullflow(ctx *commands.Context) error {
 		return fmt.Errorf("failed to resolve console info: %w", err)
 	}
 
-	hasCIRA := cfg.Configuration.AMTSpecific.CIRA.MPSAddress != ""
+	hasCIRA := profileHasCIRA(&cfg)
 
 	if consoleBaseURL != "" {
 		// Already-activated device with TLS not decided by the profile: read its live TLS state, then release before orchestration.
@@ -376,7 +376,7 @@ func (cmd *ActivateCmd) runHttpProfileFullflow(ctx *commands.Context) error {
 			}
 		}
 
-		addErr := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword, hasCIRA, &cfg)
+		addErr := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword, hasCIRA, profileConnectionType(hasCIRA), &cfg)
 
 		if cmd.WSMan != nil {
 			cmd.WSMan.Close()
@@ -461,8 +461,29 @@ func (cmd *ActivateCmd) clearMPSPasswordFromConsole(ctx *commands.Context, conso
 	}
 }
 
+// profileHasCIRA reports whether the profile will configure CIRA. It uses the
+// same rule as the orchestrator's CIRA step, which needs the MPS address and
+// the MPS certificate; with only one of them the step is skipped.
+func profileHasCIRA(cfg *config.Configuration) bool {
+	cira := cfg.Configuration.AMTSpecific.CIRA
+
+	return cira.MPSAddress != "" && cira.MPSCert != ""
+}
+
+// profileConnectionType is the Console connectionType a profile asks for.
+func profileConnectionType(hasCIRA bool) string {
+	if hasCIRA {
+		return device.ConnectionTypeCIRA
+	}
+
+	return device.ConnectionTypeDirect
+}
+
 // addDeviceToConsole registers or updates the device in the console before activation.
-func (cmd *ActivateCmd) addDeviceToConsole(ctx *commands.Context, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword string, hasCIRA bool, cfg *config.Configuration) error {
+// connectionType is sent only when the device is created; it is empty when the
+// caller does not know it. An existing record keeps its value here, and the
+// sync after activation reports what AMT actually has configured.
+func (cmd *ActivateCmd) addDeviceToConsole(ctx *commands.Context, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword string, hasCIRA bool, connectionType string, cfg *config.Configuration) error {
 	// Console requires hostname to be an IP address for connectivity
 	hostname := cmd.Hostname
 	if hostname == "" {
@@ -527,6 +548,8 @@ func (cmd *ActivateCmd) addDeviceToConsole(ctx *commands.Context, consoleBaseURL
 		payload.MPSPassword = ""
 	}
 
+	payload.ConnectionType = connectionType
+
 	err := device.AddDevice(consoleBaseURL, token, ctx.TenantID, payload, ctx.SkipCertCheck, ctx.DevicesEndpoint)
 	if err == nil {
 		return nil
@@ -539,6 +562,9 @@ func (cmd *ActivateCmd) addDeviceToConsole(ctx *commands.Context, consoleBaseURL
 
 		// Clear discovered field for PATCH updates (only sent during POST)
 		payload.DeviceInfo.Discovered = nil
+		// The record already has a connectionType. The activation has not run
+		// yet, so do not replace it with what the profile intends.
+		payload.ConnectionType = ""
 
 		if updateErr := device.UpdateDevice(consoleBaseURL, token, ctx.TenantID, payload, ctx.SkipCertCheck, ctx.DevicesEndpoint); updateErr != nil {
 			return fmt.Errorf("update also failed: %v", updateErr)
@@ -648,7 +674,7 @@ func (cmd *ActivateCmd) runLocalProfileFullflow(ctx *commands.Context) error {
 		return fmt.Errorf("failed to resolve passwords: %w", err)
 	}
 
-	hasCIRA := cfg.Configuration.AMTSpecific.CIRA.MPSAddress != ""
+	hasCIRA := profileHasCIRA(&cfg)
 
 	// Register device with console before activation (no-op if no auth endpoint)
 	consoleBaseURL, token, guid, err := cmd.resolveConsoleAuth(ctx)
@@ -669,7 +695,7 @@ func (cmd *ActivateCmd) runLocalProfileFullflow(ctx *commands.Context) error {
 			}
 		}
 
-		addErr := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword, hasCIRA, &cfg)
+		addErr := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, amtPassword, mebxPassword, mpsPassword, hasCIRA, profileConnectionType(hasCIRA), &cfg)
 
 		if cmd.WSMan != nil {
 			cmd.WSMan.Close()
@@ -863,7 +889,9 @@ func (cmd *ActivateCmd) runLocalActivation(ctx *commands.Context) error {
 			}
 		}
 
-		if err := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, ctx.AMTPassword, "", "", false, cfg); err != nil {
+		// No profile here, so nothing says whether the device uses CIRA: send no
+		// connectionType and let Console derive it for a new record.
+		if err := cmd.addDeviceToConsole(ctx, consoleBaseURL, token, guid, ctx.AMTPassword, "", "", false, "", cfg); err != nil {
 			return fmt.Errorf("failed to add device to console: %w", err)
 		}
 
