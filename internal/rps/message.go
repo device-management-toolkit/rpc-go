@@ -104,18 +104,16 @@ type ComponentResults struct {
 	TLS             *ComponentResult `json:"TLS,omitempty"`
 	CIRAProxy       *ComponentResult `json:"CIRAProxy,omitempty"`
 	CIRAConnection  *ComponentResult `json:"CIRAConnection,omitempty"`
-	// Network, Features and Unconfiguration are sent only when that step failed. Network is the
-	// shared network setup that runs before the wired and wireless configuration.
-	Network         *ComponentResult `json:"Network,omitempty"`
-	Features        *ComponentResult `json:"Features,omitempty"`
-	Unconfiguration *ComponentResult `json:"Unconfiguration,omitempty"`
+	// Network and Features are sent only when that step failed. Network is the shared network
+	// setup that runs before the wired and wireless configuration.
+	Network  *ComponentResult `json:"Network,omitempty"`
+	Features *ComponentResult `json:"Features,omitempty"`
 }
 
 // all returns every component entry, in display order.
 func (c *ComponentResults) all() []*ComponentResult {
 	return []*ComponentResult{
 		c.Activation, c.Network, c.WiredNetwork, c.WirelessNetwork, c.TLS, c.CIRAProxy, c.CIRAConnection, c.Features,
-		c.Unconfiguration,
 	}
 }
 

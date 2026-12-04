@@ -341,7 +341,7 @@ func TestLogStatusMessageStructuredSurfacesHeaderAndMode(t *testing.T) {
 	}
 
 	out := captureLogOutput(func() { logStatusMessage(statusMessage) })
-	assert.Contains(t, out, "Provisioning and Configuration Result : ")
+	assert.Contains(t, out, "Provisioning and Configuration Result:")
 	assert.Contains(t, out, "Activation:")
 	assert.Contains(t, out, "Already enabled in admin mode")
 	assert.Contains(t, out, "[ACM]")
@@ -889,7 +889,7 @@ func TestProcessMessageErrorStructured(t *testing.T) {
 	assert.Contains(t, out, "[ACM]")
 	assert.NotContains(t, out, "Activation: Device activated in admin control mode [ACM] [")
 	assert.Contains(t, out, "Wireless Network:")
-	assert.Contains(t, out, "[AMT_PT_UNSUPPORTED @ ADD_WIFI_SETTINGS, ReturnValue 2066]")
+	assert.Contains(t, out, "[AMT_PT_UNSUPPORTED]")
 	assert.NotContains(t, out, "TLS not part of this configuration")
 
 	// One readable line naming where and why the flow failed.
@@ -1002,14 +1002,14 @@ func TestLogStatusMessageSuccessWithFailedComponentSuffix(t *testing.T) {
 
 	out := captureLogOutput(func() { logStatusMessage(statusMessage) })
 	assert.Contains(t, out, "Activation: [ACM]")
-	assert.Contains(t, out, "CIRA Proxy: Failed to add proxy-1 [AMT_PT_DUPLICATE @ ADD_PROXY_ACCESS_POINT]")
+	assert.Contains(t, out, "CIRA Proxy: Failed to add proxy-1 [AMT_PT_DUPLICATE]")
 }
 
 func TestFailureSuffix(t *testing.T) {
 	assert.Equal(t, "", failureSuffix(&ComponentResult{Result: ComponentResultFailure, Details: "legacy"}))
 	assert.Equal(t, " [X]", failureSuffix(&ComponentResult{Code: "X"}))
-	assert.Equal(t, " [@ STEP]", failureSuffix(&ComponentResult{Step: "STEP"}))
-	assert.Equal(t, " [X @ STEP, ReturnValue 1]", failureSuffix(&ComponentResult{Code: "X", Step: "STEP", AmtReturnValue: intPtr(1)}))
+	assert.Equal(t, "", failureSuffix(&ComponentResult{Step: "STEP"}))
+	assert.Equal(t, " [X]", failureSuffix(&ComponentResult{Code: "X", Step: "STEP", AmtReturnValue: intPtr(1)}))
 }
 
 func TestFormatProvisioningError(t *testing.T) {
@@ -1228,9 +1228,9 @@ func TestProcessMessageErrorKeepsStatusTextAndNamesTheFlow(t *testing.T) {
 		formatProvisioningError(&ProvisioningError{Code: "RPS_DEACTIVATION_FAILED", Component: "Deactivation", Reason: "Device deactivation failed"}, ""))
 }
 
-func TestFailureSuffixNamesWsmanCallAndHTTPStatus(t *testing.T) {
+func TestFailureSuffixShowsOnlyTheCode(t *testing.T) {
 	assert.Equal(t,
-		" [WSMAN_BAD_REQUEST @ ADD_CERTIFICATE, AMT_PublicKeyManagementService.AddCertificate, HTTP 400]",
+		" [WSMAN_BAD_REQUEST]",
 		failureSuffix(&ComponentResult{
 			Code:       "WSMAN_BAD_REQUEST",
 			Step:       "ADD_CERTIFICATE",
@@ -1239,15 +1239,43 @@ func TestFailureSuffixNamesWsmanCallAndHTTPStatus(t *testing.T) {
 		}))
 }
 
-func TestFailureExplanation(t *testing.T) {
-	assert.Equal(t, "", failureExplanation(&ComponentResult{Details: "legacy"}))
-	assert.Equal(t, "", failureExplanation(&ComponentResult{Details: "same", Reason: "same"}))
-	assert.Equal(t, "Not supported", failureExplanation(&ComponentResult{Details: "Failed to add wifi", Reason: "Not supported"}))
-	assert.Equal(t, "Timed out (Gateway Timeout)",
-		failureExplanation(&ComponentResult{Details: "Failed", Reason: "Timed out", Detail: "Gateway Timeout"}))
-	assert.Equal(t, "Gateway Timeout", failureExplanation(&ComponentResult{Details: "Failed", Detail: "Gateway Timeout"}))
-	assert.Equal(t, "Gateway Timeout",
-		failureExplanation(&ComponentResult{Details: "Failed", Reason: "Gateway Timeout", Detail: "Gateway Timeout"}))
+func TestStatusShownInSummary(t *testing.T) {
+	components := &ComponentResults{
+		Activation: &ComponentResult{Result: ComponentResultFailure, Details: "Invalid domain certificate"},
+		TLS:        &ComponentResult{Result: ComponentResultNotApplicable, Details: "TLS not part of this configuration"},
+	}
+
+	assert.True(t, statusShownInSummary(components, "Invalid domain certificate"))
+	assert.False(t, statusShownInSummary(components, "Some other status"))
+	// NotApplicable rows are not printed.
+	assert.False(t, statusShownInSummary(components, "TLS not part of this configuration"))
+	assert.False(t, statusShownInSummary(nil, "Invalid domain certificate"))
+}
+
+// An RPS_CERT_INVALID failure prints the cert message and the reason once each.
+func TestProcessMessageErrorPrintsEachFactOnce(t *testing.T) {
+	status := `{"Status":"Invalid domain certificate, hash does not exists in list of trusted root certificates on AMT",` +
+		`"Components":{"Activation":{"Result":"Failure",` +
+		`"Details":"Invalid domain certificate, hash does not exists in list of trusted root certificates on AMT",` +
+		`"Code":"RPS_CERT_INVALID","Step":"COMPARE_DEVICE_HASHES",` +
+		`"Reason":"Provisioning certificate is not valid for this device"}},` +
+		`"Error":{"Code":"RPS_CERT_INVALID","Component":"Activation","Step":"COMPARE_DEVICE_HASHES",` +
+		`"Reason":"Provisioning certificate is not valid for this device"}}`
+
+	activation, err := json.Marshal(Message{Method: "error", Message: status})
+	assert.NoError(t, err)
+
+	server := NewAMTActivationServer(testFlags)
+	server.Connect(true)
+
+	out := captureLogOutput(func() { server.ProcessMessage(activation) })
+
+	assert.Equal(t, 1, strings.Count(out, "Invalid domain certificate, hash does not exists"))
+	assert.Equal(t, 1, strings.Count(out, "Provisioning certificate is not valid for this device"))
+	assert.Contains(t, out, "Activation: Invalid domain certificate, hash does not exists in list of trusted root "+
+		"certificates on AMT [RPS_CERT_INVALID]")
+	assert.Contains(t, out, "Provisioning failed [Activation/COMPARE_DEVICE_HASHES] RPS_CERT_INVALID: "+
+		"Provisioning certificate is not valid for this device")
 }
 
 // The message below is the JSON RPS serializes for a successful activation in which a Wi-Fi
@@ -1277,10 +1305,12 @@ func TestProcessMessageSuccessShowsFullComponentFailure(t *testing.T) {
 	out := captureLogOutput(func() { server.ProcessMessage(activation) })
 
 	assert.Contains(t, out, "Wireless Network: Failed to add corp-wifi "+
-		"[AMT_PT_UNSUPPORTED @ ADD_WIFI_SETTINGS, AMT_WiFiPortConfigurationService.AddWiFiSettings, ReturnValue 2066]")
+		"[AMT_PT_UNSUPPORTED]")
 	assert.Contains(t, out, "Operation or value is not supported by this AMT firmware")
-	assert.Contains(t, out, "AMT Features:     Failed to get AMT redirection service [WSMAN_TIMEOUT @ GET_AMT_REDIRECTION_SERVICE]")
-	assert.Contains(t, out, "Timed out waiting for a WSMAN response from AMT (Gateway Timeout)")
+	assert.Contains(t, out, "AMT Features:     Failed to get AMT redirection service [WSMAN_TIMEOUT]")
+	// Only the first failed component's reason is printed, once.
+	assert.Equal(t, 1, strings.Count(out, "Operation or value is not supported by this AMT firmware"))
+	assert.NotContains(t, out, "Timed out waiting for a WSMAN response from AMT")
 
 	// The first failed component decides the exit code.
 	customErr, ok := server.LastError.(utils.CustomError)
@@ -1288,13 +1318,33 @@ func TestProcessMessageSuccessShowsFullComponentFailure(t *testing.T) {
 	assert.Equal(t, utils.WiFiConfigurationFailed.Code, customErr.Code)
 }
 
-func TestProcessMessageSuccessWithFailedFeaturesOrUnconfigurationSetsExitCode(t *testing.T) {
+// Unconfiguration is not part of the activation report: a failure RPS sends for it is ignored.
+func TestProcessMessageSuccessIgnoresUnconfigurationResult(t *testing.T) {
+	status := `{"Status":"Admin control mode.","Components":{` +
+		`"Activation":{"Result":"Success","Mode":"ACM","Details":"Device activated in admin control mode"},` +
+		`"Unconfiguration":{"Result":"Failure","Details":"Failed to enumerate HTTP Proxy Access Point",` +
+		`"Code":"WSMAN_BAD_REQUEST","Step":"ENUMERATE_HTTP_PROXY_ACCESS_POINT"}}}`
+
+	activation, err := json.Marshal(Message{Method: "success", Message: status})
+	assert.NoError(t, err)
+
+	server := NewAMTActivationServer(testFlags)
+	server.Connect(true)
+
+	out := captureLogOutput(func() { server.ProcessMessage(activation) })
+
+	assert.Contains(t, out, "Activation: Device activated in admin control mode [ACM]")
+	assert.NotContains(t, out, "Unconfiguration")
+	assert.NotContains(t, out, "Provisioning failed")
+	assert.Nil(t, server.LastError)
+}
+
+func TestProcessMessageSuccessWithFailedFeaturesSetsExitCode(t *testing.T) {
 	cases := []struct {
 		components ComponentResults
 		expected   utils.CustomError
 	}{
 		{ComponentResults{Features: &ComponentResult{Result: ComponentResultFailure, Code: "WSMAN_TIMEOUT"}}, utils.AMTFeaturesConfigurationFailed},
-		{ComponentResults{Unconfiguration: &ComponentResult{Result: ComponentResultFailure, Code: "WSMAN_BAD_REQUEST"}}, utils.DeleteConfigsFailed},
 	}
 
 	for _, tc := range cases {
@@ -1390,7 +1440,7 @@ func TestProcessMessageSuccessWithFailedSharedNetworkStep(t *testing.T) {
 	server.Connect(true)
 
 	out := captureLogOutput(func() { server.ProcessMessage(activation) })
-	assert.Contains(t, out, "Network:    Failed to update amt general settings on device [WSMAN_TIMEOUT @ PUT_GENERAL_SETTINGS]")
+	assert.Contains(t, out, "Network:    Failed to update amt general settings on device [WSMAN_TIMEOUT]")
 	// The same failure on one line, in the format used when the whole flow fails.
 	assert.Contains(t, out, "Provisioning failed [Network/PUT_GENERAL_SETTINGS] WSMAN_TIMEOUT: Failed to update amt general settings on device")
 
@@ -1431,8 +1481,8 @@ func TestProcessMessageSuccessWithSeveralFailedComponents(t *testing.T) {
 	server.Connect(true)
 
 	out := captureLogOutput(func() { server.ProcessMessage(activation) })
-	assert.Contains(t, out, "Failed to set user initiated connection service [WSMAN_AUTH_FAILED @ USER_INITIATED_CONNECTION_SERVICE")
-	assert.Contains(t, out, "Failed to set redirection service [WSMAN_AUTH_FAILED @ SET_REDIRECTION_SERVICE]")
+	assert.Contains(t, out, "Failed to set user initiated connection service [WSMAN_AUTH_FAILED]")
+	assert.Contains(t, out, "Failed to set redirection service [WSMAN_AUTH_FAILED]")
 	assert.Contains(t, out, "Provisioning failed [CIRAConnection/USER_INITIATED_CONNECTION_SERVICE] WSMAN_AUTH_FAILED: AMT rejected the digest credentials (HTTP 401) (AMT_UserInitiatedConnectionService.RequestStateChange; HTTP 401)")
 	assert.Equal(t, 1, strings.Count(out, "Provisioning failed ["))
 
