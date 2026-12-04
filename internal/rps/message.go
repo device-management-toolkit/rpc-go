@@ -310,7 +310,7 @@ func (p Payload) createPayload(dnsSuffix, hostname string, amtTimeout time.Durat
 
 	// Capability probe, not a provisioning prerequisite: a failure must not abort activation.
 	if changeEnabled, cerr := p.AMT.GetChangeEnabled(); cerr != nil {
-		log.Warnf("AMT crypto capability: query failed (%v), assuming weak algorithms present", cerr)
+		log.Debugf("AMT crypto capability: query failed (%v), assuming weak algorithms present", cerr)
 	} else {
 		weakAlgorithmsRemoved := changeEnabled.AreWeakAlgorithmsRemoved()
 		payload.WeakAlgorithmsRemoved = &weakAlgorithmsRemoved
