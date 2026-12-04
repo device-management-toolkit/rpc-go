@@ -262,7 +262,7 @@ func (amt *AMTActivationServer) ProcessMessage(message []byte) []byte {
 		logStatusMessage(statusMessage)
 
 		// The flow succeeded, but a component that does not end the flow (network, TLS, CIRA,
-		// AMT features, unconfiguration) may still have failed: report that through the exit code
+		// AMT features) may still have failed: report that through the exit code
 		// instead of exiting 0.
 		if failed := firstFailedComponent(statusMessage.Components); failed != nil {
 			amt.LastError = amt.exitCodeForFailure(failed)
@@ -305,18 +305,16 @@ func (amt *AMTActivationServer) ProcessMessage(message []byte) []byte {
 			return nil
 		}
 
-		// Structured failure: per-component summary (when present), the flow's own status text,
-		// then one line that names the failing component, step, code and reason, so the edge
-		// shows where and why the flow failed without reading RPS logs.
+		// Structured failure: component summary, then one line naming the failing step and reason.
 		if statusMessage.Components != nil {
 			logStatusMessage(statusMessage)
 		}
 
 		failure := statusMessage.Error
 
-		// Status is the task-specific message (e.g. why a password change failed); keep it unless
-		// the structured line already says the same thing.
-		if statusMessage.Status != "" && statusMessage.Status != failure.Reason {
+		// Log the status text unless the summary or the failure line already shows it.
+		if statusMessage.Status != "" && statusMessage.Status != failure.Reason &&
+			!statusShownInSummary(statusMessage.Components, statusMessage.Status) {
 			log.Error(statusMessage.Status)
 		}
 
@@ -353,7 +351,7 @@ func logStatusMessage(statusMessage StatusMessage) {
 		return
 	}
 
-	log.Info("Provisioning and Configuration Result : ")
+	log.Info("Provisioning and Configuration Result:")
 
 	// Every component surfaces its own mode inline (e.g. Activation shows [ACM]).
 	components := []struct {
@@ -369,7 +367,6 @@ func logStatusMessage(statusMessage StatusMessage) {
 		{"CIRA Proxy", c.CIRAProxy, true},
 		{"CIRA Connection", c.CIRAConnection, true},
 		{"AMT Features", c.Features, true},
-		{componentUnconfiguration, c.Unconfiguration, true},
 	}
 
 	// Align labels to the widest reportable component so the rows line up.
@@ -420,72 +417,34 @@ func logComponentResult(label string, result *ComponentResult, showMode bool, wi
 	if result.Result == ComponentResultFailure {
 		line += failureSuffix(result)
 		log.Error(line)
-
-		// Second row: what the code means, so the cause is readable without the RPS logs.
-		if explanation := failureExplanation(result); explanation != "" {
-			log.Error(fmt.Sprintf("  %-*s %s", width+1, "", explanation))
-		}
 	} else {
 		log.Info(line)
 	}
 }
 
-// failureExplanation renders the description of a failed component's code, with the underlying
-// error text when RPS sent one. Empty when RPS sent neither, or when it only repeats Details.
-// The error text is left out when it only repeats the description.
-func failureExplanation(result *ComponentResult) string {
-	explanation := result.Reason
-	if explanation == result.Details {
-		explanation = ""
+// statusShownInSummary reports whether a summary row already shows the status text.
+func statusShownInSummary(c *ComponentResults, status string) bool {
+	if c == nil {
+		return false
 	}
 
-	if result.Detail != "" && result.Detail != result.Details && result.Detail != result.Reason {
-		if explanation == "" {
-			return result.Detail
+	for _, result := range c.all() {
+		if reportableComponent(result) && result.Details == status {
+			return true
 		}
-
-		explanation += " (" + result.Detail + ")"
 	}
 
-	return explanation
+	return false
 }
 
-// failureSuffix renders the structured failure detail RPS attaches to a failed component
-// (code, step, WSMAN call, AMT return value, HTTP status) as
-// " [CODE @ STEP, Class.Method, ReturnValue N, HTTP N]". Empty when the RPS release did not send
-// any of them, so legacy rows are unchanged.
+// failureSuffix renders a failed component's code as " [CODE]". The step and WSMAN call are on
+// the final failure line. Empty when RPS sent no code.
 func failureSuffix(result *ComponentResult) string {
-	parts := []string{}
-
-	code, step := result.Code, result.Step
-
-	if code != "" {
-		if step != "" {
-			code += " @ " + step
-		}
-
-		parts = append(parts, code)
-	} else if step != "" {
-		parts = append(parts, "@ "+step)
-	}
-
-	if result.WsmanCall != "" {
-		parts = append(parts, result.WsmanCall)
-	}
-
-	if result.AmtReturnValue != nil {
-		parts = append(parts, fmt.Sprintf("ReturnValue %d", *result.AmtReturnValue))
-	}
-
-	if result.HttpStatus != nil {
-		parts = append(parts, fmt.Sprintf("HTTP %d", *result.HttpStatus))
-	}
-
-	if len(parts) == 0 {
+	if result.Code == "" {
 		return ""
 	}
 
-	return " [" + strings.Join(parts, ", ") + "]"
+	return " [" + result.Code + "]"
 }
 
 // componentTLS is the TLS component name: both its summary label and its name on the wire.
@@ -573,7 +532,6 @@ func firstFailedComponent(c *ComponentResults) *ProvisioningError {
 		{"CIRAProxy", c.CIRAProxy},
 		{"CIRAConnection", c.CIRAConnection},
 		{"Features", c.Features},
-		{componentUnconfiguration, c.Unconfiguration},
 	}
 
 	for _, comp := range components {
