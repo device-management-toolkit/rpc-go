@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -90,6 +91,16 @@ func (f *ProfileFetcher) FetchProfile() (config.Configuration, error) {
 	return f.parseProfile(body)
 }
 
+// credentialsRejectedError marks a 401/403 from a login endpoint.
+type credentialsRejectedError struct {
+	status int
+	body   string
+}
+
+func (e *credentialsRejectedError) Error() string {
+	return fmt.Sprintf("authentication failed with status %d: %s", e.status, e.body)
+}
+
 func (f *ProfileFetcher) authenticate() (string, error) {
 	baseURL, err := f.getBaseURL()
 	if err != nil {
@@ -106,7 +117,7 @@ func (f *ProfileFetcher) authenticate() (string, error) {
 
 	reqBody, _ := json.Marshal(AuthRequest{Username: f.Username, Password: f.Password})
 
-	var last error
+	var errs []string
 
 	for _, ep := range endpoints {
 		logrus.Debugf("attempting authentication at endpoint: %s", ep)
@@ -121,11 +132,22 @@ func (f *ProfileFetcher) authenticate() (string, error) {
 			return token, nil
 		}
 
-		last = err
+		if err == nil {
+			err = fmt.Errorf("no token found in authentication response")
+		}
+
+		// A 401/403 from a real login endpoint is definitive; don't let a
+		// fallback endpoint's unrelated error mask it.
+		var rejected *credentialsRejectedError
+		if errors.As(err, &rejected) {
+			return "", fmt.Errorf("authentication failed: %w", err)
+		}
+
+		errs = append(errs, fmt.Sprintf("%s: %v", ep, err))
 	}
 
-	if last != nil {
-		return "", fmt.Errorf("authentication failed: %w", last)
+	if len(errs) > 0 {
+		return "", fmt.Errorf("authentication failed: %s", strings.Join(errs, "; "))
 	}
 
 	return "", fmt.Errorf("no valid login endpoint found")
@@ -147,6 +169,12 @@ func (f *ProfileFetcher) tryAuthenticate(loginURL string, reqBody []byte) (strin
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		b, _ := io.ReadAll(resp.Body)
+
+		return "", &credentialsRejectedError{status: resp.StatusCode, body: string(b)}
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
 
@@ -160,7 +188,7 @@ func (f *ProfileFetcher) tryAuthenticate(loginURL string, reqBody []byte) (strin
 
 	var ar AuthResponse
 	if err := json.Unmarshal(b, &ar); err != nil {
-		return "", fmt.Errorf("failed to parse auth response: %w", err)
+		return "", fmt.Errorf("endpoint did not return a JSON login response (not a login API?): %w", err)
 	}
 
 	if ar.Token != "" {
