@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,7 +31,6 @@ import (
 	"github.com/device-management-toolkit/rpc-go/v2/internal/interfaces"
 	localamt "github.com/device-management-toolkit/rpc-go/v2/internal/local/amt"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/amt"
-	"github.com/device-management-toolkit/rpc-go/v2/pkg/mkhi"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/pthi"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/upid"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
@@ -141,6 +139,9 @@ type LocalActivationService struct {
 	context          *commands.Context
 	localTLSEnforced bool
 	isUpgrade        bool
+	// tepVoucher caches amtVoucher's result once tepVoucherRead is set.
+	tepVoucher     *upid.TEPOwnershipContext
+	tepVoucherRead bool
 }
 
 // NewLocalActivationService creates a new local activation service
@@ -282,6 +283,13 @@ func (service *LocalActivationService) Activate() error {
 	// Step 2: Validate and prepare configuration
 	if err := service.validateConfiguration(); err != nil {
 		return err
+	}
+	// Before changing anything, check the provisioning certificate against a
+	// TEP ownership voucher, if there is one.
+	if service.config.Mode == ModeACM {
+		if err := service.checkTEPOwnerCredential(); err != nil {
+			return err
+		}
 	}
 	// Step 3: Enable AMT if needed
 	if err := service.enableAMT(); err != nil {
@@ -967,48 +975,91 @@ const tepVoucherReadTimeout = 2 * time.Minute
 
 // tepVoucherInstalled reports whether CSME holds a TEP ownership voucher for
 // AMT, so that CSME, not rpc-go, decides whether the provisioning certificate
-// is trusted. A voucher that is only requested does not count: CSME has no
-// owner credential yet. Any read failure means no voucher, which keeps the
-// traditional root-hash check; a failed firmware-capabilities or voucher read
-// is logged at warn level, because on a TEP device the fallback can reject a
-// certificate CSME would accept. Devices older than CSME 18 get only the
-// version read.
+// is trusted.
 func (service *LocalActivationService) tepVoucherInstalled() bool {
+	return service.amtVoucher() != nil
+}
+
+// amtVoucher returns the context of CSME's TEP ownership voucher for AMT, or
+// nil when there is none. It reads the voucher once per activation. A voucher
+// that is only requested does not count: CSME has no owner credential yet.
+// Any read failure means no voucher, which keeps the traditional root-hash
+// check; a failed firmware-capabilities or voucher read is logged at warn
+// level, because on a TEP device the fallback can reject a certificate CSME
+// would accept. Devices older than CSME 18 get only the version read.
+func (service *LocalActivationService) amtVoucher() *upid.TEPOwnershipContext {
+	if !service.tepVoucherRead {
+		service.tepVoucher = service.readAMTVoucher()
+		service.tepVoucherRead = true
+	}
+
+	return service.tepVoucher
+}
+
+// readAMTVoucher reads the voucher for amtVoucher.
+func (service *LocalActivationService) readAMTVoucher() *upid.TEPOwnershipContext {
 	version, err := service.amtCommand.GetVersionDataFromME("AMT", tepVoucherReadTimeout)
 	if err != nil {
 		log.Debug("TEP: could not read the AMT version: ", err)
 
-		return false
+		return nil
 	}
 
-	major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
-	if err != nil || major < mkhi.MinTEPCSMEMajor {
-		return false
-	}
-
-	caps, err := service.amtCommand.GetFWCapabilities()
+	voucher, err := amt.TEPVoucher(service.amtCommand, version, upid.TEPFeatureAMT)
 	if err != nil {
-		log.Warn("TEP: could not read firmware capabilities; falling back to the provisioning certificate root-hash check: ", err)
+		log.Warn("TEP: falling back to the provisioning certificate root-hash check: ", err)
 
-		return false
+		return nil
 	}
 
-	if !mkhi.TEPSupported(major, caps) {
-		return false
+	return voucher
+}
+
+// checkTEPOwnerCredential stops ACM activation before anything is changed
+// when CSME holds an active TEP ownership voucher for AMT that the
+// provisioning certificate cannot satisfy. CSME accepts the chain only if one
+// of its certificates hashes to the voucher's owner credential, and a
+// matching CA certificate must carry the TEP owner CA policy. In every other
+// case, including a voucher that is not active, CSME stays the judge.
+func (service *LocalActivationService) checkTEPOwnerCredential() error {
+	voucher := service.amtVoucher()
+	if voucher == nil {
+		return nil
 	}
 
-	state, err := service.amtCommand.TEPGetVoucherStateByFeature(upid.TEPFeatureAMT)
+	if voucher.OwnershipStatus != upid.TEPOwnershipActive {
+		log.Warnf("TEP: the AMT ownership voucher is %s; CSME decides whether to accept the provisioning certificate", voucher.OwnershipStatus)
+
+		return nil
+	}
+
+	certsAndKeys, err := service.convertPfxToObject(service.config.ProvisioningCert, service.config.ProvisioningCertPwd)
 	if err != nil {
-		if !errors.Is(err, upid.ErrTEPInvalidVoucher) {
-			log.Warn("TEP: could not read the AMT voucher state; falling back to the provisioning certificate root-hash check: ", err)
-		}
-
-		return false
+		return err
 	}
 
-	status := state.Context.OwnershipStatus
+	cert, err := voucher.OwnerCredentialCert(certsAndKeys.certs)
 
-	return status != upid.TEPOwnershipNotSet && status != upid.TEPOwnershipRequested
+	switch {
+	case errors.Is(err, upid.ErrTEPOwnerCredentialNotFound):
+		customErr := utils.ActivationFailedTEPOwnerNoMatch
+		customErr.Details = fmt.Sprintf("%s (%s %x)", customErr.Details, voucher.HashAlgorithm, voucher.Credential())
+
+		return customErr
+	case errors.Is(err, upid.ErrTEPOwnerCAPolicyMissing):
+		customErr := utils.ActivationFailedTEPOwnerCAPolicy
+		customErr.Details = fmt.Sprintf("%s (%s)", customErr.Details, cert.Subject)
+
+		return customErr
+	case err != nil:
+		log.Warn("TEP: could not check the provisioning certificate against the AMT owner credential; CSME decides: ", err)
+
+		return nil
+	}
+
+	log.Infof("TEP: provisioning certificate %q matches the AMT owner credential", cert.Subject)
+
+	return nil
 }
 
 // withProvisioningLogReason adds CSME's reason for the last failed ACM

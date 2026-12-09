@@ -5,7 +5,9 @@
 package activate
 
 import (
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -30,11 +32,51 @@ const tepTestCertPassword = "cert-password"
 // expectTEPVoucher sets up a TEP-capable CSME (version 21) whose AMT feature
 // voucher is in the given state.
 func expectTEPVoucher(mockAMT *mock.MockInterface, status upid.TEPOwnershipStatus) {
+	expectTEPVoucherContext(mockAMT, upid.TEPOwnershipContext{OwnershipStatus: status})
+}
+
+// expectTEPVoucherContext is expectTEPVoucher with a full voucher context.
+func expectTEPVoucherContext(mockAMT *mock.MockInterface, voucher upid.TEPOwnershipContext) {
 	mockAMT.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
 	mockAMT.EXPECT().GetFWCapabilities().Return(mkhi.FWCapsTEP, nil)
 	mockAMT.EXPECT().TEPGetVoucherStateByFeature(upid.TEPFeatureAMT).Return(
-		&upid.TEPVoucherState{Context: upid.TEPOwnershipContext{OwnershipStatus: status}}, nil,
+		&upid.TEPVoucherState{Context: voucher}, nil,
 	)
+}
+
+// ownerVoucher returns an active voucher whose owner credential is the hash
+// of der under alg.
+func ownerVoucher(t *testing.T, alg upid.TEPHashAlgorithm, der []byte) upid.TEPOwnershipContext {
+	t.Helper()
+
+	sum, err := alg.Sum(der)
+	require.NoError(t, err)
+
+	voucher := upid.TEPOwnershipContext{OwnershipStatus: upid.TEPOwnershipActive, HashAlgorithm: alg}
+	copy(voucher.OwnerCredentialHash[:], sum)
+
+	return voucher
+}
+
+// testChain returns the leaf and root CA of the service's provisioning certificate.
+func testChain(t *testing.T, service *LocalActivationService) (leaf, root *x509.Certificate) {
+	t.Helper()
+
+	certsAndKeys, err := service.convertPfxToObject(service.config.ProvisioningCert, service.config.ProvisioningCertPwd)
+	require.NoError(t, err)
+
+	for _, cert := range certsAndKeys.certs {
+		if cert.IsCA {
+			root = cert
+		} else {
+			leaf = cert
+		}
+	}
+
+	require.NotNil(t, leaf)
+	require.NotNil(t, root)
+
+	return leaf, root
 }
 
 // expectHostBasedSetup sets up the WSMAN calls of a legacy ACM activation up
@@ -254,4 +296,134 @@ func TestTEPVoucherInstalled_ReadFailureWarns(t *testing.T) {
 			assert.Equal(t, tt.wantWarn, warned)
 		})
 	}
+}
+
+// With an active voucher, rpc-go checks the provisioning certificate against
+// the owner credential the way CSME will, so a certificate CSME would reject
+// fails before anything is sent to AMT.
+func TestCheckTEPOwnerCredential(t *testing.T) {
+	tests := []struct {
+		name     string
+		voucher  func(t *testing.T, leaf, root *x509.Certificate) upid.TEPOwnershipContext
+		wantCode int
+		wantText []string
+	}{
+		{
+			name: "leaf is the owner credential",
+			voucher: func(t *testing.T, leaf, _ *x509.Certificate) upid.TEPOwnershipContext {
+				return ownerVoucher(t, upid.TEPHashSHA384, leaf.Raw)
+			},
+		},
+		{
+			name: "SHA-256 owner credential",
+			voucher: func(t *testing.T, leaf, _ *x509.Certificate) upid.TEPOwnershipContext {
+				return ownerVoucher(t, upid.TEPHashSHA256, leaf.Raw)
+			},
+		},
+		{
+			name: "owner CA without the TEP owner CA policy",
+			voucher: func(t *testing.T, _, root *x509.Certificate) upid.TEPOwnershipContext {
+				return ownerVoucher(t, upid.TEPHashSHA384, root.Raw)
+			},
+			wantCode: utils.ActivationFailedTEPOwnerCAPolicy.Code,
+			wantText: []string{"2.16.840.1.113741.1.2.5.10", "CN=Test Root CA"},
+		},
+		{
+			name: "no certificate matches",
+			voucher: func(t *testing.T, _, _ *x509.Certificate) upid.TEPOwnershipContext {
+				return ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate"))
+			},
+			wantCode: utils.ActivationFailedTEPOwnerNoMatch.Code,
+			wantText: []string{"SHA-384"},
+		},
+		{
+			name: "voucher expired",
+			voucher: func(t *testing.T, _, _ *x509.Certificate) upid.TEPOwnershipContext {
+				voucher := ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate"))
+				voucher.OwnershipStatus = upid.TEPOwnershipExpired
+
+				return voucher
+			},
+		},
+		{
+			name: "owner credential algorithm not supported",
+			voucher: func(_ *testing.T, _, _ *x509.Certificate) upid.TEPOwnershipContext {
+				return upid.TEPOwnershipContext{OwnershipStatus: upid.TEPOwnershipActive, HashAlgorithm: upid.TEPHashNone}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockAMT := mock.NewMockInterface(ctrl)
+			service := newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl))
+
+			leaf, root := testChain(t, service)
+			voucher := tt.voucher(t, leaf, root)
+			expectTEPVoucherContext(mockAMT, voucher)
+
+			err := service.checkTEPOwnerCredential()
+			if tt.wantCode == 0 {
+				require.NoError(t, err)
+
+				return
+			}
+
+			var customErr utils.CustomError
+			require.ErrorAs(t, err, &customErr)
+			assert.Equal(t, tt.wantCode, customErr.Code)
+
+			for _, text := range tt.wantText {
+				assert.Contains(t, customErr.Details, text)
+			}
+		})
+	}
+}
+
+// The no-match error shows the owner credential so it can be compared with
+// the certificates on hand.
+func TestCheckTEPOwnerCredential_NoMatchShowsCredential(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockAMT := mock.NewMockInterface(ctrl)
+	service := newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl))
+
+	voucher := ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate"))
+	expectTEPVoucherContext(mockAMT, voucher)
+
+	err := service.checkTEPOwnerCredential()
+	assert.ErrorContains(t, err, hex.EncodeToString(voucher.Credential()))
+}
+
+// Without a TEP-capable CSME the check reads only the version and passes.
+func TestCheckTEPOwnerCredential_NoVoucher(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockAMT := mock.NewMockInterface(ctrl)
+
+	mockAMT.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("16.1.35", nil)
+
+	require.NoError(t, newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl)).checkTEPOwnerCredential())
+}
+
+// A mismatch stops activation before AMT is enabled or any WSMAN call is
+// made, and the voucher read by the check is not repeated.
+func TestActivate_TEPOwnerCredentialMismatch_StopsBeforeChangingAMT(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockAMT := mock.NewMockInterface(ctrl)
+	mockWSMAN := mock.NewMockWSMANer(ctrl)
+
+	// Only the TEP reads are expected; enabling AMT or activating would make
+	// calls the mocks do not allow.
+	expectTEPVoucherContext(mockAMT, ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate")))
+
+	service := newTEPTestService(t, mockAMT, mockWSMAN)
+	service.config.ControlMode = AMTControlModePreProvisioning
+
+	err := service.Activate()
+
+	var customErr utils.CustomError
+	require.ErrorAs(t, err, &customErr)
+	assert.Equal(t, utils.ActivationFailedTEPOwnerNoMatch.Code, customErr.Code)
+	assert.True(t, service.tepVoucherInstalled(), "the cached voucher is reused without another read")
 }

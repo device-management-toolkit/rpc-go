@@ -208,6 +208,8 @@ var (
 	ActivationFailedCertHash          = CustomError{Code: 138, Message: activationFailedMessage, Details: "leaf certificate hash too long"}
 	UnsupportedAMTVersion             = CustomError{Code: 138, Message: "UnsupportedAMTVersion"}
 	LMSConnectionFailed               = CustomError{Code: 139, Message: "LMSConnectionFailed", Details: "Failed to connect to LMS. Please install LMS for activation."}
+	ActivationFailedTEPOwnerNoMatch   = CustomError{Code: 140, Message: activationFailedMessage, Details: "no certificate in the provisioning certificate chain matches the TEP owner credential for AMT"}
+	ActivationFailedTEPOwnerCAPolicy  = CustomError{Code: 141, Message: activationFailedMessage, Details: "the provisioning certificate CA that matches the TEP owner credential lacks the TEP owner CA policy 2.16.840.1.113741.1.2.5.10"}
 )
 
 // (150-199) Maintenance Errors
