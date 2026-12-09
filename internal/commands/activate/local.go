@@ -22,7 +22,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
@@ -856,7 +855,7 @@ func isConnectionResetErr(err error) bool {
 
 	return errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) ||
+		localamt.IsConnectionReset(err) ||
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, apf.ErrChannelOpenFailure)
 }
