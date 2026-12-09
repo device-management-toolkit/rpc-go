@@ -6,12 +6,14 @@ package rps
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/amt"
+	"github.com/device-management-toolkit/rpc-go/v2/pkg/upid"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
 	log "github.com/sirupsen/logrus"
 )
@@ -68,6 +70,27 @@ type MessagePayload struct {
 	// from this rather than inferring it from the AMT version. Nil means the
 	// capability probe failed; successful probes report true or false.
 	WeakAlgorithmsRemoved *bool `json:"weakAlgorithmsRemoved,omitempty"`
+	// TEPOwnerCredential is sent with activate requests when CSME holds a TEP
+	// ownership voucher for AMT.
+	TEPOwnerCredential *TEPOwnerCredential `json:"tepOwnerCredential,omitempty"`
+}
+
+// TEPOwnerCredential is the owner credential of CSME's TEP ownership voucher
+// for AMT. While the voucher is active, AMT accepts a provisioning certificate
+// chain only if one of its certificates hashes to Hash, so RPS uses it to pick
+// the provisioning certificate.
+type TEPOwnerCredential struct {
+	// Status is the voucher's ownership status: "active", "expired",
+	// "suspended" or "update".
+	Status string `json:"status"`
+	// CredentialType is the certificate Hash refers to: "domain-ca-cert" (a CA
+	// in the chain, which must carry the TEP owner CA policy
+	// 2.16.840.1.113741.1.2.5.10) or "leaf-cert".
+	CredentialType string `json:"credentialType"`
+	// HashAlgorithm is "SHA-256", "SHA-384", "SHA-512" or "SHA-224".
+	HashAlgorithm string `json:"hashAlgorithm"`
+	// Hash is the hash of the DER certificate, in lowercase hex.
+	Hash string `json:"hash"`
 }
 
 // MethodTLSData is the method type for TLS tunnel data passthrough
@@ -235,6 +258,10 @@ func (p Payload) CreateMessageRequest(req Request) (Message, error) {
 		return message, err
 	}
 
+	if req.Command == utils.CommandActivate {
+		payload.TEPOwnerCredential = p.tepOwnerCredential(payload.Version)
+	}
+
 	payload.IPConfiguration = req.IpConfiguration
 	payload.HostnameInfo = req.HostnameInfo
 
@@ -284,4 +311,32 @@ func (p Payload) CreateMessageResponse(payload []byte, method string) Message {
 		Message:         statusOK,
 		Payload:         base64.StdEncoding.EncodeToString(payload),
 	}
+}
+
+// tepOwnerCredential returns the owner credential of CSME's TEP ownership
+// voucher for AMT, or nil when CSME holds none. A failed read is logged and
+// also returns nil, so RPS matches the provisioning certificate as it does
+// without a voucher.
+func (p Payload) tepOwnerCredential(amtVersion string) *TEPOwnerCredential {
+	voucher, err := amt.TEPVoucher(p.AMT, amtVersion, upid.TEPFeatureAMT)
+	if err != nil {
+		log.Warn("TEP: the AMT owner credential is not sent to RPS: ", err)
+
+		return nil
+	}
+
+	if voucher == nil {
+		return nil
+	}
+
+	credential := &TEPOwnerCredential{
+		Status:         voucher.OwnershipStatus.String(),
+		CredentialType: voucher.CredentialType.String(),
+		HashAlgorithm:  voucher.HashAlgorithm.String(),
+		Hash:           hex.EncodeToString(voucher.Credential()),
+	}
+
+	log.Infof("TEP: sending the %s AMT owner credential (%s %s) to RPS", credential.Status, credential.HashAlgorithm, credential.Hash)
+
+	return credential
 }

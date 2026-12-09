@@ -516,3 +516,129 @@ func TestCreateMessageRequestWithInvalidUUIDPattern(t *testing.T) {
 	assert.Error(t, createErr)
 	assert.Equal(t, utils.InvalidUUID, createErr)
 }
+
+// MockAMTTEP is a TEP-capable CSME 21 device whose AMT voucher read returns
+// state and voucherErr, counting reads in reads when it is set.
+type MockAMTTEP struct {
+	MockAMT
+	state      *upid.TEPVoucherState
+	voucherErr error
+	reads      *int
+}
+
+func (c MockAMTTEP) GetVersionDataFromME(key string, _ time.Duration) (string, error) {
+	if key == "AMT" {
+		return "21.0.10", nil
+	}
+
+	return "Version", nil
+}
+
+func (c MockAMTTEP) GetFWCapabilities() (mkhi.FWCapabilities, error) {
+	return mkhi.FWCapsTEP, nil
+}
+
+func (c MockAMTTEP) TEPGetVoucherStateByFeature(feature upid.TEPFeature) (*upid.TEPVoucherState, error) {
+	if c.reads != nil {
+		*c.reads++
+	}
+
+	if feature != upid.TEPFeatureAMT {
+		return nil, errors.New("unexpected feature")
+	}
+
+	return c.state, c.voucherErr
+}
+
+// activeAMTVoucher is an active voucher whose owner credential is a SHA-384
+// hash of a domain CA certificate.
+func activeAMTVoucher() *upid.TEPVoucherState {
+	state := &upid.TEPVoucherState{Context: upid.TEPOwnershipContext{
+		OwnershipStatus: upid.TEPOwnershipActive,
+		CredentialType:  upid.TEPCredentialTypeDomainCA,
+		HashAlgorithm:   upid.TEPHashSHA384,
+	}}
+
+	for i := range upid.TEPHashSHA384.Size() {
+		state.Context.OwnerCredentialHash[i] = byte(i)
+	}
+
+	return state
+}
+
+// decodePayload returns the JSON payload of message as a map.
+func decodePayload(t *testing.T, message Message) map[string]any {
+	t.Helper()
+
+	decoded, err := base64.StdEncoding.DecodeString(message.Payload)
+	assert.NoError(t, err)
+
+	var payload map[string]any
+	assert.NoError(t, json.Unmarshal(decoded, &payload))
+
+	return payload
+}
+
+func TestCreateMessageRequestTEPOwnerCredential(t *testing.T) {
+	wantHash := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+
+	t.Run("active voucher is sent with activate", func(t *testing.T) {
+		payload := Payload{AMT: MockAMTTEP{state: activeAMTVoucher()}}
+
+		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
+		assert.NoError(t, err)
+
+		assert.Equal(t, map[string]any{
+			"status":         "active",
+			"credentialType": "domain-ca-cert",
+			"hashAlgorithm":  "SHA-384",
+			"hash":           wantHash,
+		}, decodePayload(t, message)["tepOwnerCredential"])
+	})
+
+	t.Run("expired voucher is sent with its status", func(t *testing.T) {
+		state := activeAMTVoucher()
+		state.Context.OwnershipStatus = upid.TEPOwnershipExpired
+		payload := Payload{AMT: MockAMTTEP{state: state}}
+
+		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
+		assert.NoError(t, err)
+
+		credential, ok := decodePayload(t, message)["tepOwnerCredential"].(map[string]any)
+		assert.True(t, ok)
+		assert.Equal(t, "expired", credential["status"])
+	})
+
+	t.Run("other commands do not read the voucher", func(t *testing.T) {
+		var reads int
+
+		payload := Payload{AMT: MockAMTTEP{state: activeAMTVoucher(), reads: &reads}}
+
+		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandDeactivate})
+		assert.NoError(t, err)
+		assert.Zero(t, reads)
+		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+	})
+
+	t.Run("no voucher", func(t *testing.T) {
+		payload := Payload{AMT: MockAMTTEP{voucherErr: upid.ErrTEPInvalidVoucher}}
+
+		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
+		assert.NoError(t, err)
+		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+	})
+
+	t.Run("failed voucher read does not fail activation", func(t *testing.T) {
+		payload := Payload{AMT: MockAMTTEP{voucherErr: errors.New("heci timeout")}}
+
+		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
+		assert.NoError(t, err)
+		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+	})
+
+	t.Run("device without TEP", func(t *testing.T) {
+		message, err := p.CreateMessageRequest(Request{Command: utils.CommandActivate})
+		assert.NoError(t, err)
+		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+	})
+}
