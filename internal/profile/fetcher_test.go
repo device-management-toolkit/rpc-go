@@ -75,3 +75,51 @@ func TestAuthenticateListsAllEndpointErrors(t *testing.T) {
 	require.Contains(t, err.Error(), "/mps/login/api/v1/authorize")
 	require.Contains(t, err.Error(), "not a login API")
 }
+
+func TestAuthenticateForbiddenStopsWithoutFallback(t *testing.T) {
+	var fallbackHit bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/authorize" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"forbidden"}`))
+
+			return
+		}
+
+		fallbackHit = true
+
+		_, _ = w.Write([]byte("<html></html>"))
+	}))
+	defer srv.Close()
+
+	f := &ProfileFetcher{URL: srv.URL + "/x", Username: "admin", Password: "p", SkipCertCheck: true}
+
+	_, err := f.authenticate()
+	require.Error(t, err)
+
+	var rejected *credentialsRejectedError
+	require.ErrorAs(t, err, &rejected)
+	require.Equal(t, http.StatusForbidden, rejected.status)
+	require.Contains(t, err.Error(), "403")
+	require.False(t, fallbackHit, "fallback endpoint should not be tried after a 403")
+}
+
+func TestAuthenticateBodyReadErrorIsNotReportedAsRejection(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Declare more bytes than are sent so the client read fails mid-body.
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"err`))
+	}))
+	defer srv.Close()
+
+	f := &ProfileFetcher{URL: srv.URL + "/x", Username: "admin", Password: "p", SkipCertCheck: true}
+
+	_, err := f.authenticate()
+	require.Error(t, err)
+
+	var rejected *credentialsRejectedError
+	require.NotErrorAs(t, err, &rejected)
+	require.Contains(t, err.Error(), "failed to read response")
+}
