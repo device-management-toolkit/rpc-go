@@ -98,7 +98,7 @@ type credentialsRejectedError struct {
 }
 
 func (e *credentialsRejectedError) Error() string {
-	return fmt.Sprintf("authentication failed with status %d: %s", e.status, e.body)
+	return fmt.Sprintf("server rejected the credentials (status %d): %s", e.status, e.body)
 }
 
 func (f *ProfileFetcher) authenticate() (string, error) {
@@ -140,7 +140,7 @@ func (f *ProfileFetcher) authenticate() (string, error) {
 		// fallback endpoint's unrelated error mask it.
 		var rejected *credentialsRejectedError
 		if errors.As(err, &rejected) {
-			return "", fmt.Errorf("authentication failed: %w", err)
+			return "", err
 		}
 
 		errs = append(errs, fmt.Sprintf("%s: %v", ep, err))
@@ -170,7 +170,10 @@ func (f *ProfileFetcher) tryAuthenticate(loginURL string, reqBody []byte) (strin
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		b, _ := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", fmt.Errorf("failed to read response (status %d): %w", resp.StatusCode, err)
+		}
 
 		return "", &credentialsRejectedError{status: resp.StatusCode, body: string(b)}
 	}
