@@ -3211,7 +3211,7 @@ func TestAmtInfoCmd_Run_WithSync_FailureIsReported(t *testing.T) {
 	}{
 		{name: "server returns non-2xx", wantCause: "500"},
 		{name: "server unreachable", closed: true},
-		{name: "authentication rejected", authFail: true, wantCause: "device sync failed: authentication failed: authentication failed with status 401"},
+		{name: "authentication rejected", authFail: true, wantCause: "device sync failed: server rejected the credentials (status 401)"},
 	}
 
 	for _, tt := range tests {
