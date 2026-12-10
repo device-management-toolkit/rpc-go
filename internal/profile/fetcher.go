@@ -34,6 +34,7 @@ type ProfileFetcher struct {
 	SkipCertCheck bool
 	ClientKey     string
 	AuthEndpoint  string
+	authAttempted bool
 }
 
 type AuthRequest struct {
@@ -42,11 +43,11 @@ type AuthRequest struct {
 }
 
 type AuthResponse struct {
-	Token    string `json:"token,omitempty"`
-	JWT      string `json:"jwt,omitempty"`
-	JWTToken string `json:"jwtToken,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Message  string `json:"message,omitempty"`
+	Token    *string `json:"token,omitempty"`
+	JWT      string  `json:"jwt,omitempty"`
+	JWTToken string  `json:"jwtToken,omitempty"`
+	Status   string  `json:"status,omitempty"`
+	Message  string  `json:"message,omitempty"`
 }
 
 type EncryptedProfileResponse struct {
@@ -57,15 +58,29 @@ type EncryptedProfileResponse struct {
 
 // GetToken returns a bearer token using the fetcher's credentials.
 func (f *ProfileFetcher) GetToken() (string, error) {
+	if f.authAttempted {
+		return f.Token, nil
+	}
+
 	if f.Token != "" {
+		f.authAttempted = true
+
 		return f.Token, nil
 	}
 
 	if f.Username != "" && f.Password != "" {
 		logrus.Debug("no token provided, attempting authentication with username/password")
 
-		return f.authenticate()
+		token, err := f.authenticate()
+		if err == nil {
+			f.Token = token
+			f.authAttempted = true
+		}
+
+		return token, err
 	}
+
+	f.authAttempted = true
 
 	return "", nil
 }
@@ -117,8 +132,14 @@ func (f *ProfileFetcher) authenticate() (string, error) {
 		}
 
 		token, err := f.tryAuthenticate(loginURL, reqBody)
-		if err == nil && token != "" {
-			return token, nil
+		if err == nil {
+			if token != "" {
+				return token, nil
+			}
+
+			logrus.Warn("server did not require authentication; continuing without a token")
+
+			return "", nil
 		}
 
 		last = err
@@ -163,8 +184,8 @@ func (f *ProfileFetcher) tryAuthenticate(loginURL string, reqBody []byte) (strin
 		return "", fmt.Errorf("failed to parse auth response: %w", err)
 	}
 
-	if ar.Token != "" {
-		return ar.Token, nil
+	if ar.Token != nil && *ar.Token != "" {
+		return *ar.Token, nil
 	}
 
 	if ar.JWT != "" {
@@ -173,6 +194,10 @@ func (f *ProfileFetcher) tryAuthenticate(loginURL string, reqBody []byte) (strin
 
 	if ar.JWTToken != "" {
 		return ar.JWTToken, nil
+	}
+
+	if ar.Token != nil && *ar.Token == "" {
+		return "", nil
 	}
 
 	return "", fmt.Errorf("no token found in authentication response")
