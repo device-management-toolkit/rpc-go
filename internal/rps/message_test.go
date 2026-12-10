@@ -517,8 +517,6 @@ func TestCreateMessageRequestWithInvalidUUIDPattern(t *testing.T) {
 	assert.Equal(t, utils.InvalidUUID, createErr)
 }
 
-// MockAMTTEP is a TEP-capable CSME 21 device whose AMT voucher read returns
-// state and voucherErr, counting reads in reads when it is set.
 type MockAMTTEP struct {
 	MockAMT
 	state      *upid.TEPVoucherState
@@ -550,8 +548,6 @@ func (c MockAMTTEP) TEPGetVoucherStateByFeature(feature upid.TEPFeature) (*upid.
 	return c.state, c.voucherErr
 }
 
-// activeAMTVoucher is an active voucher whose owner credential is a SHA-384
-// hash of a domain CA certificate.
 func activeAMTVoucher() *upid.TEPVoucherState {
 	state := &upid.TEPVoucherState{Context: upid.TEPOwnershipContext{
 		OwnershipStatus: upid.TEPOwnershipActive,
@@ -566,7 +562,6 @@ func activeAMTVoucher() *upid.TEPVoucherState {
 	return state
 }
 
-// decodePayload returns the JSON payload of message as a map.
 func decodePayload(t *testing.T, message Message) map[string]any {
 	t.Helper()
 

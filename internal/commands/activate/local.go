@@ -139,9 +139,8 @@ type LocalActivationService struct {
 	context          *commands.Context
 	localTLSEnforced bool
 	isUpgrade        bool
-	// tepVoucher caches amtVoucher's result once tepVoucherRead is set.
-	tepVoucher     *upid.TEPOwnershipContext
-	tepVoucherRead bool
+	tepVoucher       *upid.TEPOwnershipContext
+	tepVoucherRead   bool
 }
 
 // NewLocalActivationService creates a new local activation service
@@ -284,8 +283,7 @@ func (service *LocalActivationService) Activate() error {
 	if err := service.validateConfiguration(); err != nil {
 		return err
 	}
-	// Before changing anything, check the provisioning certificate against a
-	// TEP ownership voucher, if there is one.
+
 	if service.config.Mode == ModeACM {
 		if err := service.checkTEPOwnerCredential(); err != nil {
 			return err
@@ -980,13 +978,6 @@ func (service *LocalActivationService) tepVoucherInstalled() bool {
 	return service.amtVoucher() != nil
 }
 
-// amtVoucher returns the context of CSME's TEP ownership voucher for AMT, or
-// nil when there is none. It reads the voucher once per activation. A voucher
-// that is only requested does not count: CSME has no owner credential yet.
-// Any read failure means no voucher, which keeps the traditional root-hash
-// check; a failed firmware-capabilities or voucher read is logged at warn
-// level, because on a TEP device the fallback can reject a certificate CSME
-// would accept. Devices older than CSME 18 get only the version read.
 func (service *LocalActivationService) amtVoucher() *upid.TEPOwnershipContext {
 	if !service.tepVoucherRead {
 		service.tepVoucher = service.readAMTVoucher()
@@ -996,7 +987,6 @@ func (service *LocalActivationService) amtVoucher() *upid.TEPOwnershipContext {
 	return service.tepVoucher
 }
 
-// readAMTVoucher reads the voucher for amtVoucher.
 func (service *LocalActivationService) readAMTVoucher() *upid.TEPOwnershipContext {
 	version, err := service.amtCommand.GetVersionDataFromME("AMT", tepVoucherReadTimeout)
 	if err != nil {
@@ -1015,12 +1005,6 @@ func (service *LocalActivationService) readAMTVoucher() *upid.TEPOwnershipContex
 	return voucher
 }
 
-// checkTEPOwnerCredential stops ACM activation before anything is changed
-// when CSME holds an active TEP ownership voucher for AMT that the
-// provisioning certificate cannot satisfy. CSME accepts the chain only if one
-// of its certificates hashes to the voucher's owner credential, and a
-// matching CA certificate must carry the TEP owner CA policy. In every other
-// case, including a voucher that is not active, CSME stays the judge.
 func (service *LocalActivationService) checkTEPOwnerCredential() error {
 	voucher := service.amtVoucher()
 	if voucher == nil {

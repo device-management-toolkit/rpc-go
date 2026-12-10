@@ -69,28 +69,15 @@ type MessagePayload struct {
 	// SHA-256, RSA-2K and ECC-256. RPS selects its certificate crypto policy
 	// from this rather than inferring it from the AMT version. Nil means the
 	// capability probe failed; successful probes report true or false.
-	WeakAlgorithmsRemoved *bool `json:"weakAlgorithmsRemoved,omitempty"`
-	// TEPOwnerCredential is sent with activate requests when CSME holds a TEP
-	// ownership voucher for AMT.
-	TEPOwnerCredential *TEPOwnerCredential `json:"tepOwnerCredential,omitempty"`
+	WeakAlgorithmsRemoved *bool               `json:"weakAlgorithmsRemoved,omitempty"`
+	TEPOwnerCredential    *TEPOwnerCredential `json:"tepOwnerCredential,omitempty"`
 }
 
-// TEPOwnerCredential is the owner credential of CSME's TEP ownership voucher
-// for AMT. While the voucher is active, AMT accepts a provisioning certificate
-// chain only if one of its certificates hashes to Hash, so RPS uses it to pick
-// the provisioning certificate.
 type TEPOwnerCredential struct {
-	// Status is the voucher's ownership status: "active", "expired",
-	// "suspended" or "update".
-	Status string `json:"status"`
-	// CredentialType is the certificate Hash refers to: "domain-ca-cert" (a CA
-	// in the chain, which must carry the TEP owner CA policy
-	// 2.16.840.1.113741.1.2.5.10) or "leaf-cert".
+	Status         string `json:"status"`
 	CredentialType string `json:"credentialType"`
-	// HashAlgorithm is "SHA-256", "SHA-384", "SHA-512" or "SHA-224".
-	HashAlgorithm string `json:"hashAlgorithm"`
-	// Hash is the hash of the DER certificate, in lowercase hex.
-	Hash string `json:"hash"`
+	HashAlgorithm  string `json:"hashAlgorithm"`
+	Hash           string `json:"hash"`
 }
 
 // MethodTLSData is the method type for TLS tunnel data passthrough
@@ -313,10 +300,6 @@ func (p Payload) CreateMessageResponse(payload []byte, method string) Message {
 	}
 }
 
-// tepOwnerCredential returns the owner credential of CSME's TEP ownership
-// voucher for AMT, or nil when CSME holds none. A failed read is logged and
-// also returns nil, so RPS matches the provisioning certificate as it does
-// without a voucher.
 func (p Payload) tepOwnerCredential(amtVersion string) *TEPOwnerCredential {
 	voucher, err := amt.TEPVoucher(p.AMT, amtVersion, upid.TEPFeatureAMT)
 	if err != nil {

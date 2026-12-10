@@ -21,8 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testOwnerChain returns a leaf and its issuing root CA. The root carries the
-// TEP owner CA policy when ownerPolicy is set.
 func testOwnerChain(t *testing.T, ownerPolicy bool) (leaf, root *x509.Certificate) {
 	t.Helper()
 
@@ -69,8 +67,6 @@ func testOwnerChain(t *testing.T, ownerPolicy bool) (leaf, root *x509.Certificat
 	return leaf, root
 }
 
-// ownerContext returns a voucher context whose owner credential is the hash
-// of der under alg.
 func ownerContext(t *testing.T, alg TEPHashAlgorithm, der []byte) *TEPOwnershipContext {
 	t.Helper()
 

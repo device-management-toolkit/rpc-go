@@ -97,7 +97,6 @@ func TestTEPVoucher(t *testing.T) {
 	for _, tt := range tests {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			// Cases without expectations must make no HECI calls.
 			mockAMT := mock.NewMockInterface(gomock.NewController(t))
 			if tt.expect != nil {
 				tt.expect(mockAMT)

@@ -35,7 +35,6 @@ func expectTEPVoucher(mockAMT *mock.MockInterface, status upid.TEPOwnershipStatu
 	expectTEPVoucherContext(mockAMT, upid.TEPOwnershipContext{OwnershipStatus: status})
 }
 
-// expectTEPVoucherContext is expectTEPVoucher with a full voucher context.
 func expectTEPVoucherContext(mockAMT *mock.MockInterface, voucher upid.TEPOwnershipContext) {
 	mockAMT.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
 	mockAMT.EXPECT().GetFWCapabilities().Return(mkhi.FWCapsTEP, nil)
@@ -44,8 +43,6 @@ func expectTEPVoucherContext(mockAMT *mock.MockInterface, voucher upid.TEPOwners
 	)
 }
 
-// ownerVoucher returns an active voucher whose owner credential is the hash
-// of der under alg.
 func ownerVoucher(t *testing.T, alg upid.TEPHashAlgorithm, der []byte) upid.TEPOwnershipContext {
 	t.Helper()
 
@@ -58,7 +55,6 @@ func ownerVoucher(t *testing.T, alg upid.TEPHashAlgorithm, der []byte) upid.TEPO
 	return voucher
 }
 
-// testChain returns the leaf and root CA of the service's provisioning certificate.
 func testChain(t *testing.T, service *LocalActivationService) (leaf, root *x509.Certificate) {
 	t.Helper()
 
@@ -298,9 +294,6 @@ func TestTEPVoucherInstalled_ReadFailureWarns(t *testing.T) {
 	}
 }
 
-// With an active voucher, rpc-go checks the provisioning certificate against
-// the owner credential the way CSME will, so a certificate CSME would reject
-// fails before anything is sent to AMT.
 func TestCheckTEPOwnerCredential(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -382,8 +375,6 @@ func TestCheckTEPOwnerCredential(t *testing.T) {
 	}
 }
 
-// The no-match error shows the owner credential so it can be compared with
-// the certificates on hand.
 func TestCheckTEPOwnerCredential_NoMatchShowsCredential(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockAMT := mock.NewMockInterface(ctrl)
@@ -396,7 +387,6 @@ func TestCheckTEPOwnerCredential_NoMatchShowsCredential(t *testing.T) {
 	assert.ErrorContains(t, err, hex.EncodeToString(voucher.Credential()))
 }
 
-// Without a TEP-capable CSME the check reads only the version and passes.
 func TestCheckTEPOwnerCredential_NoVoucher(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockAMT := mock.NewMockInterface(ctrl)
@@ -406,15 +396,11 @@ func TestCheckTEPOwnerCredential_NoVoucher(t *testing.T) {
 	require.NoError(t, newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl)).checkTEPOwnerCredential())
 }
 
-// A mismatch stops activation before AMT is enabled or any WSMAN call is
-// made, and the voucher read by the check is not repeated.
 func TestActivate_TEPOwnerCredentialMismatch_StopsBeforeChangingAMT(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockAMT := mock.NewMockInterface(ctrl)
 	mockWSMAN := mock.NewMockWSMANer(ctrl)
 
-	// Only the TEP reads are expected; enabling AMT or activating would make
-	// calls the mocks do not allow.
 	expectTEPVoucherContext(mockAMT, ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate")))
 
 	service := newTEPTestService(t, mockAMT, mockWSMAN)
