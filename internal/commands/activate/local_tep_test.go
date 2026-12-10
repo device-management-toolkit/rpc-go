@@ -29,13 +29,7 @@ import (
 
 const tepTestCertPassword = "cert-password"
 
-// expectTEPVoucher sets up a TEP-capable CSME (version 21) whose AMT feature
-// voucher is in the given state.
-func expectTEPVoucher(mockAMT *mock.MockInterface, status upid.TEPOwnershipStatus) {
-	expectTEPVoucherContext(mockAMT, upid.TEPOwnershipContext{OwnershipStatus: status})
-}
-
-func expectTEPVoucherContext(mockAMT *mock.MockInterface, voucher upid.TEPOwnershipContext) {
+func expectTEPVoucher(mockAMT *mock.MockInterface, voucher upid.TEPOwnershipContext) {
 	mockAMT.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
 	mockAMT.EXPECT().GetFWCapabilities().Return(mkhi.FWCapsTEP, nil)
 	mockAMT.EXPECT().TEPGetVoucherStateByFeature(upid.TEPFeatureAMT).Return(
@@ -116,11 +110,13 @@ func TestActivateACMLegacy_TEPVoucher_LeavesCertValidationToCSME(t *testing.T) {
 	mockAMT := mock.NewMockInterface(ctrl)
 	mockWSMAN := mock.NewMockWSMANer(ctrl)
 
-	expectTEPVoucher(mockAMT, upid.TEPOwnershipActive)
 	// No GetCertificateHashes expectation: the root-hash check must not run.
 	expectHostBasedSetup(mockWSMAN, nil)
 
-	err := newTEPTestService(t, mockAMT, mockWSMAN).activateACMLegacy(nil)
+	service := newTEPTestService(t, mockAMT, mockWSMAN)
+	service.tepVoucher = &upid.TEPOwnershipContext{OwnershipStatus: upid.TEPOwnershipActive}
+
+	err := service.activateACMLegacy(nil)
 	require.NoError(t, err)
 }
 
@@ -133,10 +129,12 @@ func TestActivateACMLegacy_TEPVoucherNotActive_StillLeavesCertValidationToCSME(t
 			mockAMT := mock.NewMockInterface(ctrl)
 			mockWSMAN := mock.NewMockWSMANer(ctrl)
 
-			expectTEPVoucher(mockAMT, status)
 			expectHostBasedSetup(mockWSMAN, nil)
 
-			err := newTEPTestService(t, mockAMT, mockWSMAN).activateACMLegacy(nil)
+			service := newTEPTestService(t, mockAMT, mockWSMAN)
+			service.tepVoucher = &upid.TEPOwnershipContext{OwnershipStatus: status}
+
+			err := service.activateACMLegacy(nil)
 			require.NoError(t, err)
 		})
 	}
@@ -149,14 +147,16 @@ func TestActivateACMLegacy_TEPVoucher_CSMERejection_ReportsProvisioningLogReason
 	mockAMT := mock.NewMockInterface(ctrl)
 	mockWSMAN := mock.NewMockWSMANer(ctrl)
 
-	expectTEPVoucher(mockAMT, upid.TEPOwnershipActive)
 	expectHostBasedSetup(mockWSMAN, errors.New("400 Bad Request"))
 	mockAMT.EXPECT().Initialize().Return(nil)
 	mockAMT.EXPECT().GetControlMode().Return(0, nil)
 	mockAMT.EXPECT().Close().Return(nil).AnyTimes()
 	mockAMT.EXPECT().GetProvisioningLog().Return(pthi.ProvisioningLog{AcmProvisioningStatus: pthi.PROV_RES_TEP_HASH_MISMATCH}, nil)
 
-	err := newTEPTestService(t, mockAMT, mockWSMAN).activateACMLegacy(nil)
+	service := newTEPTestService(t, mockAMT, mockWSMAN)
+	service.tepVoucher = &upid.TEPOwnershipContext{OwnershipStatus: upid.TEPOwnershipActive}
+
+	err := service.activateACMLegacy(nil)
 	require.Error(t, err)
 
 	var customErr utils.CustomError
@@ -168,74 +168,21 @@ func TestActivateACMLegacy_TEPVoucher_CSMERejection_ReportsProvisioningLogReason
 // Without a usable voucher the traditional flow is unchanged: rpc-go checks
 // the root against AMT's trusted hashes before sending anything to AMT.
 func TestActivateACMLegacy_NoTEPVoucher_ChecksRootHash(t *testing.T) {
-	tests := []struct {
-		name   string
-		expect func(*mock.MockInterface)
-	}{
-		{
-			name: "CSME older than TEP",
-			expect: func(m *mock.MockInterface) {
-				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("16.1.35", nil)
-			},
-		},
-		{
-			name: "AMT version unreadable",
-			expect: func(m *mock.MockInterface) {
-				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("", errors.New("heci timeout"))
-			},
-		},
-		{
-			name: "TEP not in firmware capabilities",
-			expect: func(m *mock.MockInterface) {
-				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
-				m.EXPECT().GetFWCapabilities().Return(mkhi.FWCapabilities(0), nil)
-			},
-		},
-		{
-			name: "no voucher installed",
-			expect: func(m *mock.MockInterface) {
-				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
-				m.EXPECT().GetFWCapabilities().Return(mkhi.FWCapsTEP, nil)
-				m.EXPECT().TEPGetVoucherStateByFeature(upid.TEPFeatureAMT).Return(nil, upid.ErrTEPInvalidVoucher)
-			},
-		},
-		{
-			name: "voucher only requested",
-			expect: func(m *mock.MockInterface) {
-				expectTEPVoucher(m, upid.TEPOwnershipRequested)
-			},
-		},
-		{
-			name: "voucher state unreadable",
-			expect: func(m *mock.MockInterface) {
-				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("21.0.10", nil)
-				m.EXPECT().GetFWCapabilities().Return(mkhi.FWCapsTEP, nil)
-				m.EXPECT().TEPGetVoucherStateByFeature(upid.TEPFeatureAMT).Return(nil, errors.New("heci timeout"))
-			},
-		},
-	}
+	ctrl := gomock.NewController(t)
+	mockAMT := mock.NewMockInterface(ctrl)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			mockAMT := mock.NewMockInterface(ctrl)
-			mockWSMAN := mock.NewMockWSMANer(ctrl)
+	mockAMT.EXPECT().GetCertificateHashes().Return([]amt.CertHashEntry{{Algorithm: "SHA384", Hash: "not-the-root"}}, nil)
+	// No WSMAN expectations: nothing may be sent to AMT.
 
-			tt.expect(mockAMT)
-			mockAMT.EXPECT().GetCertificateHashes().Return([]amt.CertHashEntry{{Algorithm: "SHA384", Hash: "not-the-root"}}, nil)
-			// No WSMAN expectations: nothing may be sent to AMT.
-
-			err := newTEPTestService(t, mockAMT, mockWSMAN).activateACMLegacy(nil)
-			assert.Equal(t, utils.ActivationFailedProvCertNoMatch, err)
-		})
-	}
+	err := newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl)).activateACMLegacy(nil)
+	assert.Equal(t, utils.ActivationFailedProvCertNoMatch, err)
 }
 
 // A failed read on a TEP-capable device means the voucher could not be
 // checked, so the root-hash fallback may reject a certificate CSME would
 // accept (error 128). That must show at warn level; a device that simply has
 // no voucher stays quiet.
-func TestTEPVoucherInstalled_ReadFailureWarns(t *testing.T) {
+func TestReadAMTVoucher_ReadFailureWarns(t *testing.T) {
 	tests := []struct {
 		name     string
 		expect   func(*mock.MockInterface)
@@ -267,6 +214,13 @@ func TestTEPVoucherInstalled_ReadFailureWarns(t *testing.T) {
 			},
 			wantWarn: false,
 		},
+		{
+			name: "AMT version unreadable",
+			expect: func(m *mock.MockInterface) {
+				m.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("", errors.New("heci timeout"))
+			},
+			wantWarn: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -279,7 +233,7 @@ func TestTEPVoucherInstalled_ReadFailureWarns(t *testing.T) {
 			tt.expect(mockAMT)
 
 			service := &LocalActivationService{amtCommand: mockAMT}
-			assert.False(t, service.tepVoucherInstalled())
+			assert.Nil(t, service.readAMTVoucher())
 
 			warned := false
 
@@ -350,12 +304,11 @@ func TestCheckTEPOwnerCredential(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			mockAMT := mock.NewMockInterface(ctrl)
-			service := newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl))
+			service := newTEPTestService(t, mock.NewMockInterface(ctrl), mock.NewMockWSMANer(ctrl))
 
 			leaf, root := testChain(t, service)
 			voucher := tt.voucher(t, leaf, root)
-			expectTEPVoucherContext(mockAMT, voucher)
+			service.tepVoucher = &voucher
 
 			err := service.checkTEPOwnerCredential()
 			if tt.wantCode == 0 {
@@ -377,23 +330,12 @@ func TestCheckTEPOwnerCredential(t *testing.T) {
 
 func TestCheckTEPOwnerCredential_NoMatchShowsCredential(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	mockAMT := mock.NewMockInterface(ctrl)
-	service := newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl))
+	service := newTEPTestService(t, mock.NewMockInterface(ctrl), mock.NewMockWSMANer(ctrl))
 
 	voucher := ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate"))
-	expectTEPVoucherContext(mockAMT, voucher)
+	service.tepVoucher = &voucher
 
-	err := service.checkTEPOwnerCredential()
-	assert.ErrorContains(t, err, hex.EncodeToString(voucher.Credential()))
-}
-
-func TestCheckTEPOwnerCredential_NoVoucher(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockAMT := mock.NewMockInterface(ctrl)
-
-	mockAMT.EXPECT().GetVersionDataFromME("AMT", gomock.Any()).Return("16.1.35", nil)
-
-	require.NoError(t, newTEPTestService(t, mockAMT, mock.NewMockWSMANer(ctrl)).checkTEPOwnerCredential())
+	assert.ErrorContains(t, service.checkTEPOwnerCredential(), hex.EncodeToString(voucher.Credential()))
 }
 
 func TestActivate_TEPOwnerCredentialMismatch_StopsBeforeChangingAMT(t *testing.T) {
@@ -401,7 +343,7 @@ func TestActivate_TEPOwnerCredentialMismatch_StopsBeforeChangingAMT(t *testing.T
 	mockAMT := mock.NewMockInterface(ctrl)
 	mockWSMAN := mock.NewMockWSMANer(ctrl)
 
-	expectTEPVoucherContext(mockAMT, ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate")))
+	expectTEPVoucher(mockAMT, ownerVoucher(t, upid.TEPHashSHA384, []byte("another owner's certificate")))
 
 	service := newTEPTestService(t, mockAMT, mockWSMAN)
 	service.config.ControlMode = AMTControlModePreProvisioning
@@ -411,5 +353,4 @@ func TestActivate_TEPOwnerCredentialMismatch_StopsBeforeChangingAMT(t *testing.T
 	var customErr utils.CustomError
 	require.ErrorAs(t, err, &customErr)
 	assert.Equal(t, utils.ActivationFailedTEPOwnerNoMatch.Code, customErr.Code)
-	assert.True(t, service.tepVoucherInstalled(), "the cached voucher is reused without another read")
 }

@@ -140,7 +140,6 @@ type LocalActivationService struct {
 	localTLSEnforced bool
 	isUpgrade        bool
 	tepVoucher       *upid.TEPOwnershipContext
-	tepVoucherRead   bool
 }
 
 // NewLocalActivationService creates a new local activation service
@@ -285,6 +284,8 @@ func (service *LocalActivationService) Activate() error {
 	}
 
 	if service.config.Mode == ModeACM {
+		service.tepVoucher = service.readAMTVoucher()
+
 		if err := service.checkTEPOwnerCredential(); err != nil {
 			return err
 		}
@@ -909,7 +910,7 @@ func (service *LocalActivationService) activateACMLegacy(tlsConfig *tls.Config) 
 	// In a TEP voucher flow CSME validates the provisioning certificate
 	// against the voucher's owner credential, and the owner's root is not in
 	// AMT's trusted root hashes. Only the traditional flow checks the root here.
-	tepVoucher := service.tepVoucherInstalled()
+	tepVoucher := service.tepVoucher != nil
 	if tepVoucher {
 		log.Info("TEP ownership voucher installed for AMT; CSME validates the provisioning certificate")
 	} else if err = service.compareCertHashes(); err != nil {
@@ -971,22 +972,6 @@ func (service *LocalActivationService) activateACMLegacy(tlsConfig *tls.Config) 
 // tepVoucherReadTimeout matches the timeout amtinfo uses for its version reads.
 const tepVoucherReadTimeout = 2 * time.Minute
 
-// tepVoucherInstalled reports whether CSME holds a TEP ownership voucher for
-// AMT, so that CSME, not rpc-go, decides whether the provisioning certificate
-// is trusted.
-func (service *LocalActivationService) tepVoucherInstalled() bool {
-	return service.amtVoucher() != nil
-}
-
-func (service *LocalActivationService) amtVoucher() *upid.TEPOwnershipContext {
-	if !service.tepVoucherRead {
-		service.tepVoucher = service.readAMTVoucher()
-		service.tepVoucherRead = true
-	}
-
-	return service.tepVoucher
-}
-
 func (service *LocalActivationService) readAMTVoucher() *upid.TEPOwnershipContext {
 	version, err := service.amtCommand.GetVersionDataFromME("AMT", tepVoucherReadTimeout)
 	if err != nil {
@@ -1006,7 +991,7 @@ func (service *LocalActivationService) readAMTVoucher() *upid.TEPOwnershipContex
 }
 
 func (service *LocalActivationService) checkTEPOwnerCredential() error {
-	voucher := service.amtVoucher()
+	voucher := service.tepVoucher
 	if voucher == nil {
 		return nil
 	}

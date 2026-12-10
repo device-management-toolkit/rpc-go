@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // TEPPolicyOwnerCA is the last arc of 2.16.840.1.113741.1.2.5.10, required on an owner CA.
@@ -61,7 +62,7 @@ func (c *TEPOwnershipContext) OwnerCredentialCert(chain []*x509.Certificate) (*x
 			continue
 		}
 
-		if cert.IsCA && !hasCertificatePolicy(cert, ownerPolicy) {
+		if cert.IsCA && !slices.ContainsFunc(cert.Policies, func(p x509.OID) bool { return p.String() == ownerPolicy }) {
 			return cert, fmt.Errorf("%w %s: %s", ErrTEPOwnerCAPolicyMissing, ownerPolicy, cert.Subject)
 		}
 
@@ -69,14 +70,4 @@ func (c *TEPOwnershipContext) OwnerCredentialCert(chain []*x509.Certificate) (*x
 	}
 
 	return nil, ErrTEPOwnerCredentialNotFound
-}
-
-func hasCertificatePolicy(cert *x509.Certificate, oid string) bool {
-	for _, policy := range cert.Policies {
-		if policy.String() == oid {
-			return true
-		}
-	}
-
-	return false
 }

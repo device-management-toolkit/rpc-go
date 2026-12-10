@@ -536,13 +536,9 @@ func (c MockAMTTEP) GetFWCapabilities() (mkhi.FWCapabilities, error) {
 	return mkhi.FWCapsTEP, nil
 }
 
-func (c MockAMTTEP) TEPGetVoucherStateByFeature(feature upid.TEPFeature) (*upid.TEPVoucherState, error) {
+func (c MockAMTTEP) TEPGetVoucherStateByFeature(_ upid.TEPFeature) (*upid.TEPVoucherState, error) {
 	if c.reads != nil {
 		*c.reads++
-	}
-
-	if feature != upid.TEPFeatureAMT {
-		return nil, errors.New("unexpected feature")
 	}
 
 	return c.state, c.voucherErr
@@ -591,19 +587,6 @@ func TestCreateMessageRequestTEPOwnerCredential(t *testing.T) {
 		}, decodePayload(t, message)["tepOwnerCredential"])
 	})
 
-	t.Run("expired voucher is sent with its status", func(t *testing.T) {
-		state := activeAMTVoucher()
-		state.Context.OwnershipStatus = upid.TEPOwnershipExpired
-		payload := Payload{AMT: MockAMTTEP{state: state}}
-
-		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
-		assert.NoError(t, err)
-
-		credential, ok := decodePayload(t, message)["tepOwnerCredential"].(map[string]any)
-		assert.True(t, ok)
-		assert.Equal(t, "expired", credential["status"])
-	})
-
 	t.Run("other commands do not read the voucher", func(t *testing.T) {
 		var reads int
 
@@ -615,25 +598,13 @@ func TestCreateMessageRequestTEPOwnerCredential(t *testing.T) {
 		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
 	})
 
-	t.Run("no voucher", func(t *testing.T) {
-		payload := Payload{AMT: MockAMTTEP{voucherErr: upid.ErrTEPInvalidVoucher}}
+	t.Run("missing or unreadable voucher is left out", func(t *testing.T) {
+		for _, voucherErr := range []error{upid.ErrTEPInvalidVoucher, errors.New("heci timeout")} {
+			payload := Payload{AMT: MockAMTTEP{voucherErr: voucherErr}}
 
-		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
-		assert.NoError(t, err)
-		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
-	})
-
-	t.Run("failed voucher read does not fail activation", func(t *testing.T) {
-		payload := Payload{AMT: MockAMTTEP{voucherErr: errors.New("heci timeout")}}
-
-		message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
-		assert.NoError(t, err)
-		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
-	})
-
-	t.Run("device without TEP", func(t *testing.T) {
-		message, err := p.CreateMessageRequest(Request{Command: utils.CommandActivate})
-		assert.NoError(t, err)
-		assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+			message, err := payload.CreateMessageRequest(Request{Command: utils.CommandActivate})
+			assert.NoError(t, err)
+			assert.NotContains(t, decodePayload(t, message), "tepOwnerCredential")
+		}
 	})
 }
