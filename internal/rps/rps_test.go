@@ -1308,9 +1308,13 @@ func TestProcessMessageSuccessShowsFullComponentFailure(t *testing.T) {
 		"[AMT_PT_UNSUPPORTED]")
 	assert.Contains(t, out, "Operation or value is not supported by this AMT firmware")
 	assert.Contains(t, out, "AMT Features:     Failed to get AMT redirection service [WSMAN_TIMEOUT]")
-	// Only the first failed component's reason is printed, once.
+	// Every failed component gets one line with its step, reason and call.
 	assert.Equal(t, 1, strings.Count(out, "Operation or value is not supported by this AMT firmware"))
-	assert.NotContains(t, out, "Timed out waiting for a WSMAN response from AMT")
+	assert.Contains(t, out, "Provisioning failed [WirelessNetwork/ADD_WIFI_SETTINGS] AMT_PT_UNSUPPORTED: "+
+		"Operation or value is not supported by this AMT firmware "+
+		"(AMT_WiFiPortConfigurationService.AddWiFiSettings; AMT ReturnValue 2066)")
+	assert.Contains(t, out, "Provisioning failed [Features/GET_AMT_REDIRECTION_SERVICE] WSMAN_TIMEOUT: "+
+		"Timed out waiting for a WSMAN response from AMT (Gateway Timeout)")
 
 	// The first failed component decides the exit code.
 	customErr, ok := server.LastError.(utils.CustomError)
@@ -1318,8 +1322,8 @@ func TestProcessMessageSuccessShowsFullComponentFailure(t *testing.T) {
 	assert.Equal(t, utils.WiFiConfigurationFailed.Code, customErr.Code)
 }
 
-// Unconfiguration is not part of the activation report: a failure RPS sends for it is ignored.
-func TestProcessMessageSuccessIgnoresUnconfigurationResult(t *testing.T) {
+// A failed unconfiguration is shown as a warning row and does not fail the run.
+func TestProcessMessageSuccessWarnsOnUnconfigurationFailure(t *testing.T) {
 	status := `{"Status":"Admin control mode.","Components":{` +
 		`"Activation":{"Result":"Success","Mode":"ACM","Details":"Device activated in admin control mode"},` +
 		`"Unconfiguration":{"Result":"Failure","Details":"Failed to enumerate HTTP Proxy Access Point",` +
@@ -1333,8 +1337,10 @@ func TestProcessMessageSuccessIgnoresUnconfigurationResult(t *testing.T) {
 
 	out := captureLogOutput(func() { server.ProcessMessage(activation) })
 
-	assert.Contains(t, out, "Activation: Device activated in admin control mode [ACM]")
-	assert.NotContains(t, out, "Unconfiguration")
+	assert.Contains(t, out, "Activation:      Device activated in admin control mode [ACM]")
+	assert.Contains(t, out, "level=warning")
+	assert.Contains(t, out, "Unconfiguration: Failed to enumerate HTTP Proxy Access Point [WSMAN_BAD_REQUEST]")
+	assert.NotContains(t, out, "level=error")
 	assert.NotContains(t, out, "Provisioning failed")
 	assert.Nil(t, server.LastError)
 }
@@ -1484,8 +1490,10 @@ func TestProcessMessageSuccessWithSeveralFailedComponents(t *testing.T) {
 	assert.Contains(t, out, "Failed to set user initiated connection service [WSMAN_AUTH_FAILED]")
 	assert.Contains(t, out, "Failed to set redirection service [WSMAN_AUTH_FAILED]")
 	assert.Contains(t, out, "Provisioning failed [CIRAConnection/USER_INITIATED_CONNECTION_SERVICE] WSMAN_AUTH_FAILED: AMT rejected the digest credentials (HTTP 401) (AMT_UserInitiatedConnectionService.RequestStateChange; HTTP 401)")
-	assert.Equal(t, 1, strings.Count(out, "Provisioning failed ["))
+	assert.Contains(t, out, "Provisioning failed [Features/SET_REDIRECTION_SERVICE] WSMAN_AUTH_FAILED: Failed to set redirection service")
+	assert.Equal(t, 2, strings.Count(out, "Provisioning failed ["))
 
+	// The first failed component decides the exit code.
 	customErr, ok := server.LastError.(utils.CustomError)
 	assert.True(t, ok)
 	assert.Equal(t, utils.CIRAConfigurationFailed.Code, customErr.Code)
