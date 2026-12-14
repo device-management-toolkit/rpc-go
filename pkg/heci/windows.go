@@ -234,9 +234,12 @@ func (heci *Driver) FindDevices() (resultErr error) {
 // heciConnectAttempts bounds the connect retry while the MEI client is busy.
 const heciConnectAttempts = 8
 
+// heciConnectRetryBackoff is independent of the delay used when reopening HECI.
+const heciConnectRetryBackoff = 50 * time.Millisecond
+
 // connectRetryBackoff is the base wait between busy connect attempts; it ramps
 // per attempt. Tests shorten it.
-var connectRetryBackoff = utils.HeciReopenSettleDelay * time.Millisecond
+var connectRetryBackoff = heciConnectRetryBackoff
 
 // retryBusyConnect retries connect while the MEI driver reports the client as
 // busy. The driver answers a connect with ERROR_GEN_FAILURE while the client
