@@ -1,3 +1,10 @@
+## [3.0.2](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.1...v3.0.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **heci:** retry a busy MEI client connect on Windows ([#1736](https://github.com/device-management-toolkit/rpc-go/issues/1736)) ([e368ea7](https://github.com/device-management-toolkit/rpc-go/commit/e368ea73b8847dec06f25f7d2c001fad1dfe447b))
+
 ## [3.0.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0...v3.0.1) (2026-12-15)
 
 
