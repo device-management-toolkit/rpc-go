@@ -119,7 +119,7 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 				return fmt.Errorf("%w: %w", ErrAMTCertNotVerified, err)
 			}
 
-			logrus.Debugf("LMS TLS port not active, using LME-over-HECI with local TLS termination. LMS TLS dial error: %v", err)
+			logHECIFallback("LMS TLS port not active, using LME-over-HECI with local TLS termination. LMS TLS dial error", err)
 
 			g.localTransport = NewLocalTransportTLS(tlsConfig)
 			clientParams.Transport = g.localTransport
@@ -153,7 +153,7 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 				return err
 			}
 
-			logrus.Debug("LMS not active, using local transport instead.")
+			logHECIFallback("LMS not active, using local transport instead. LMS dial error", err)
 
 			g.localTransport = NewLocalTransport()
 			clientParams.Transport = g.localTransport
@@ -185,6 +185,20 @@ func isCertVerificationError(err error) bool {
 	var certErr *cryptotls.CertificateVerificationError
 
 	return errors.As(err, &certErr)
+}
+
+// logHECIFallback records why the LMS dial failed before the caller falls back
+// to LME-over-HECI. A refused connection is the normal case on a machine with
+// no LMS, so it stays at debug. Any other error means something answered or
+// blocked the dial, and a later HECI error would otherwise hide it.
+func logHECIFallback(msg string, err error) {
+	if isConnectionRefused(err) {
+		logrus.Debugf("%s: %v", msg, err)
+
+		return
+	}
+
+	logrus.Warnf("%s: %v", msg, err)
 }
 
 // probeLMS dials LMS to decide whether an LMS daemon is answering or the caller
