@@ -92,12 +92,8 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 	if clientParams.UseTLS {
 		clientParams.SelfSignedAllowed = tlsConfig.InsecureSkipVerify
 
-		dialer := &cryptotls.Dialer{
-			Config: tlsConfig,
-		}
-
 		conn, err := probeLMS(func(ctx context.Context) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp", utils.LMSAddress+":"+utils.LMSTLSPort)
+			return dialLMSTLS(ctx, tlsConfig, utils.LMSAddress+":"+utils.LMSTLSPort)
 		}, probeTimeout, utils.LMSRecoveryBudget, utils.LMSProbeRetryDelay)
 		if err != nil {
 			// A dial that was refused means LMS is genuinely down, so LME-over-HECI
@@ -106,8 +102,12 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 			// owns /dev/mei0, so falling back to HECI would only contend for the MEI
 			// and fail with "device or resource busy". In that case probeLMS has
 			// already exhausted the recovery budget, so surface the error instead.
-			if errors.Is(err, errLMSUpButUnready) {
-				logrus.Errorf("LMS is up but its TLS port did not recover within the retry budget; not falling back to HECI: %v", err)
+			//
+			// The same holds when LMS accepted the TCP connection and the TLS
+			// handshake then failed: something is listening, so LMS is up.
+			// The caller reports the returned error, so it is only debug here.
+			if errors.Is(err, errLMSUpButUnready) || errors.Is(err, errLMSHandshakeFailed) {
+				logrus.Debugf("LMS is up but its TLS port is not usable; not falling back to HECI: %v", err)
 
 				return err
 			}
@@ -148,7 +148,7 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 			// LMS up but its port did not recover: it still owns the MEI, so HECI
 			// fallback is futile. Surface the error rather than contending for /dev/mei0.
 			if errors.Is(err, errLMSUpButUnready) {
-				logrus.Errorf("LMS is up but its local port did not recover within the retry budget; not falling back to HECI: %v", err)
+				logrus.Debugf("LMS is up but its local port did not recover within the retry budget; not falling back to HECI: %v", err)
 
 				return err
 			}
@@ -174,6 +174,47 @@ func (g *GoWSMANMessages) SetupWsmanClient(username, password string, useTLS, lo
 // fall back to LME-over-HECI on this error: the MEI is unavailable and HECI
 // would only fail with "device or resource busy".
 var errLMSUpButUnready = errors.New("LMS is up but its local port is not ready")
+
+// errLMSHandshakeFailed indicates the TCP connection to LMS was accepted and the
+// TLS handshake on it then failed. Something is listening, so LMS is up and the
+// caller must not fall back to LME-over-HECI.
+var errLMSHandshakeFailed = errors.New("LMS accepted the connection but the TLS handshake failed")
+
+// dialLMSTLS connects to LMS in two steps so the caller can tell "nothing is
+// listening" from "LMS is up but the handshake failed". A TCP connect error is
+// returned as it is. A handshake error is wrapped in errLMSHandshakeFailed,
+// except a rejected certificate, which is returned as it is so the caller can
+// report it as ErrAMTCertNotVerified.
+func dialLMSTLS(ctx context.Context, tlsConfig *cryptotls.Config, addr string) (net.Conn, error) {
+	rawConn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+
+	// Same default tls.Dialer applies: verify against the dialed host.
+	if tlsConfig.ServerName == "" {
+		host, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			host = addr
+		}
+
+		tlsConfig = tlsConfig.Clone()
+		tlsConfig.ServerName = host
+	}
+
+	tlsConn := cryptotls.Client(rawConn, tlsConfig)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+
+		if isCertVerificationError(err) {
+			return nil, err
+		}
+
+		return nil, fmt.Errorf("%w: %w", errLMSHandshakeFailed, err)
+	}
+
+	return tlsConn, nil
+}
 
 // ErrAMTCertNotVerified indicates LMS presented an AMT TLS certificate that
 // failed verification.
