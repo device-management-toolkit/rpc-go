@@ -252,7 +252,13 @@ func retryBusyConnect(connect func() error) error {
 
 	for attempt := 1; attempt <= heciConnectAttempts; attempt++ {
 		err = connect()
-		if !errors.Is(err, windows.ERROR_GEN_FAILURE) || attempt == heciConnectAttempts {
+		if !errors.Is(err, windows.ERROR_GEN_FAILURE) {
+			return err
+		}
+
+		if attempt == heciConnectAttempts {
+			log.Warnf("mei connect still busy after %d attempts", heciConnectAttempts)
+
 			return err
 		}
 
