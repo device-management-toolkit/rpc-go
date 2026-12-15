@@ -1,3 +1,24 @@
+## [3.0.3](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.2...v3.0.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **local:** detect an LMS connection reset on Windows ([#1737](https://github.com/device-management-toolkit/rpc-go/issues/1737)) ([6e2962c](https://github.com/device-management-toolkit/rpc-go/commit/6e2962c19957a560764a743cd14034ea587ea5b5))
+
+## [3.0.2](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.1...v3.0.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **heci:** retry a busy MEI client connect on Windows ([#1736](https://github.com/device-management-toolkit/rpc-go/issues/1736)) ([e368ea7](https://github.com/device-management-toolkit/rpc-go/commit/e368ea73b8847dec06f25f7d2c001fad1dfe447b))
+
+## [3.0.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0...v3.0.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **internal:** report rejected credentials instead of fallback HTML parse error ([#1754](https://github.com/device-management-toolkit/rpc-go/issues/1754)) ([aa428ca](https://github.com/device-management-toolkit/rpc-go/commit/aa428ca7eec8752a96e3b56a1ab12c892e08d060))
+
 # [3.0.0](https://github.com/device-management-toolkit/rpc-go/compare/v2.48.2...v3.0.0) (2026-11-30)
 
 
