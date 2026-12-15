@@ -9,6 +9,7 @@ package heci
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -71,6 +72,50 @@ func TestConnectOpenedDevice(t *testing.T) {
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.wantClosed, closed)
 			assert.Equal(t, tt.wantHandle, h.meiDevice)
+		})
+	}
+}
+
+func TestRetryBusyConnect(t *testing.T) {
+	busy := fmt.Errorf("DeviceIoControl failed: %w", windows.ERROR_GEN_FAILURE)
+
+	tests := []struct {
+		name      string
+		results   []error
+		wantErr   error
+		wantCalls int
+	}{
+		{name: "connects first time", results: []error{nil}, wantCalls: 1},
+		{name: "busy then connects", results: []error{busy, busy, nil}, wantCalls: 3},
+		{name: "other error is not retried", results: []error{errConnectFailed}, wantErr: errConnectFailed, wantCalls: 1},
+		{name: "still busy after every attempt", wantErr: windows.ERROR_GEN_FAILURE, wantCalls: heciConnectAttempts},
+	}
+
+	oldBackoff := connectRetryBackoff
+
+	t.Cleanup(func() { connectRetryBackoff = oldBackoff })
+
+	connectRetryBackoff = 0
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+
+			err := retryBusyConnect(func() error {
+				calls++
+
+				// A case with no scripted results stays busy on every attempt.
+				if calls > len(tt.results) {
+					return busy
+				}
+
+				return tt.results[calls-1]
+			})
+
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantCalls, calls)
 		})
 	}
 }
