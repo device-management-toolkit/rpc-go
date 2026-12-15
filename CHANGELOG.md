@@ -1,3 +1,10 @@
+## [3.0.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0...v3.0.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **internal:** report rejected credentials instead of fallback HTML parse error ([#1754](https://github.com/device-management-toolkit/rpc-go/issues/1754)) ([aa428ca](https://github.com/device-management-toolkit/rpc-go/commit/aa428ca7eec8752a96e3b56a1ab12c892e08d060))
+
 # [3.0.0](https://github.com/device-management-toolkit/rpc-go/compare/v2.48.2...v3.0.0) (2026-11-30)
 
 
