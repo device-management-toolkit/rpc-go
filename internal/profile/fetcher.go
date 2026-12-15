@@ -76,6 +76,10 @@ func (f *ProfileFetcher) GetToken() (string, error) {
 		if err == nil {
 			f.Token = token
 			f.authAttempted = true
+
+			if token == "" {
+				logrus.Warn("server did not require authentication; continuing without a token")
+			}
 		}
 
 		return token, err
@@ -148,13 +152,7 @@ func (f *ProfileFetcher) authenticate() (string, error) {
 				return token, nil
 			}
 
-			logrus.Warn("server did not require authentication; continuing without a token")
-
 			return "", nil
-		}
-
-		if err == nil {
-			err = fmt.Errorf("no token found in authentication response")
 		}
 
 		// A 401/403 from a real login endpoint is definitive; don't let a

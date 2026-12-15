@@ -170,6 +170,29 @@ func TestProfileFetcherGetTokenResolvesEmptyTokenOnce(t *testing.T) {
 	require.Equal(t, 1, loginRequests)
 }
 
+func TestAuthenticateReturnsEmptyTokenWhenAuthDisabled(t *testing.T) {
+	var fallbackHit bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/authorize" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":""}`))
+
+			return
+		}
+
+		fallbackHit = true
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	token, err := Authenticate(srv.URL, "admin", "anything", "/api/v1/authorize", true, 0)
+	require.NoError(t, err)
+	require.Empty(t, token)
+	require.False(t, fallbackHit)
+}
+
 func TestAuthenticateReportsRejectedCredentialsNotFallbackHTML(t *testing.T) {
 	var fallbackHit bool
 

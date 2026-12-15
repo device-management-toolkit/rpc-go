@@ -272,6 +272,10 @@ func (cmd *DeactivateCmd) authenticateWithConsole(ctx *Context, consoleBaseURL s
 		return token, nil
 	}
 
+	if ctx.AuthNotRequired {
+		return "", nil
+	}
+
 	// Username/password — exchange for a token
 	if ctx.AuthUsername != "" && ctx.AuthPassword != "" {
 		log.Debugf("Exchanging credentials for authentication token")
@@ -281,7 +285,13 @@ func (cmd *DeactivateCmd) authenticateWithConsole(ctx *Context, consoleBaseURL s
 			return "", err
 		}
 
-		log.Debug("Authentication successful, token received")
+		if token == "" {
+			ctx.AuthNotRequired = true
+
+			log.Warn("server did not require authentication; continuing without a token")
+		} else {
+			log.Debug("Authentication successful, token received")
+		}
 
 		return token, nil
 	}

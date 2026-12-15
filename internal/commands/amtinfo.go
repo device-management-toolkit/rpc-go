@@ -1248,17 +1248,28 @@ func SyncDeviceInfoHelper(ctx *Context, baseCmd *AMTBaseCmd, wsman interfaces.WS
 		result.UUID = guid
 	}
 
-	auth := &ServerAuthFlags{
-		AuthToken:    token,
-		AuthUsername: ctx.AuthUsername,
-		AuthPassword: ctx.AuthPassword,
-		AuthEndpoint: ctx.AuthEndpoint,
-	}
+	auth := syncAuthFlags(ctx, token)
 
 	// Activation/deactivation syncs mark devices as explicitly provisioned (not discovered)
 	explicitlyProvisioned := false
 
 	return service.SyncDeviceInfo(ctx, result, endpoint, auth, &explicitlyProvisioned)
+}
+
+// syncAuthFlags prevents a sync from re-authenticating after auth has already
+// been determined unnecessary, while preserving an explicit bearer token.
+func syncAuthFlags(ctx *Context, token string) *ServerAuthFlags {
+	auth := &ServerAuthFlags{AuthToken: token}
+
+	if ctx.AuthNotRequired {
+		return auth
+	}
+
+	auth.AuthUsername = ctx.AuthUsername
+	auth.AuthPassword = ctx.AuthPassword
+	auth.AuthEndpoint = ctx.AuthEndpoint
+
+	return auth
 }
 
 // populateDiscoveryFields fills additional device discovery fields into the sync payload.
