@@ -1,3 +1,10 @@
+## [3.1.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.0...v3.1.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* continue activation with auth-disabled in Console ([#1761](https://github.com/device-management-toolkit/rpc-go/issues/1761)) ([c1c0f93](https://github.com/device-management-toolkit/rpc-go/commit/c1c0f93ef2919e22971ac86f58b656af7a5c6a2d))
+
 # [3.1.0](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.3...v3.1.0) (2026-12-16)
 
 
