@@ -1,3 +1,10 @@
+## [3.1.2](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.1...v3.1.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **heci:** report an uninitialized device on Windows send and receive ([#1768](https://github.com/device-management-toolkit/rpc-go/issues/1768)) ([94575d4](https://github.com/device-management-toolkit/rpc-go/commit/94575d43d867e5575762c056ba30ecb86983719c))
+
 ## [3.1.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.0...v3.1.1) (2026-12-16)
 
 
