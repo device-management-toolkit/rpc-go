@@ -23,7 +23,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/amterror"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/managementpresence"
+	amttls "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/tls"
 	ipshttp "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/http"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/ips/ieee8021x"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/interfaces"
 	mock "github.com/device-management-toolkit/rpc-go/v2/internal/mocks"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/amt"
@@ -2873,6 +2875,66 @@ func TestSyncDeviceInfoHelper_IncludesUPIDAndCertHashes(t *testing.T) {
 	assert.Equal(t, []string{"16af57a9f676b0ab126095aa5ebadef22ab31119d644ac95cd4b93dbf3f26aeb"}, gotBody.DeviceInfo.CertHashes)
 }
 
+func TestSyncDeviceInfoHelper_SendsConnectionTypeReadFromAMT(t *testing.T) {
+	tests := []struct {
+		name string
+		mps  []managementpresence.ManagementRemoteResponse
+		want string
+	}{
+		{name: "MPS configured", mps: []managementpresence.ManagementRemoteResponse{{AccessInfo: "mps.example.com", Port: 4433}}, want: "CIRA"},
+		{name: "no MPS configured", want: "Direct"},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			origSerial := getSystemSerialNumber
+
+			t.Cleanup(func() { getSystemSerialNumber = origSerial })
+
+			getSystemSerialNumber = func() (string, error) { return "PF4ABCDE", nil }
+
+			mockAMT := mock.NewMockInterface(ctrl)
+			mockAMT.EXPECT().GetVersionDataFromME(gomock.Any(), gomock.Any()).Return("16.1.35", nil).AnyTimes()
+			mockAMT.EXPECT().GetUUID().Return("12345678-1234-1234-1234-123456789ABC", nil).AnyTimes()
+			mockAMT.EXPECT().GetUPID().Return(nil, nil).AnyTimes()
+			mockAMT.EXPECT().GetControlMode().Return(1, nil).AnyTimes()
+			mockAMT.EXPECT().GetLANInterfaceSettings(gomock.Any()).Return(amt.InterfaceSettings{}, nil).AnyTimes()
+			mockAMT.EXPECT().GetDNSSuffix().Return("", nil).AnyTimes()
+			mockAMT.EXPECT().GetOSDNSSuffix().Return("", nil).AnyTimes()
+			mockAMT.EXPECT().GetCertificateHashes().Return([]amt.CertHashEntry{}, nil).AnyTimes()
+			mockAMT.EXPECT().GetRemoteAccessConnectionStatus().Return(amt.RemoteAccessStatus{}, nil)
+
+			mockWSMAN := mock.NewMockWSMANer(ctrl)
+			mockWSMAN.EXPECT().GetMPSSAP().Return(tt.mps, nil)
+			// The other reads of the sync are not under test here.
+			mockWSMAN.EXPECT().EnumerateTLSSettingData().Return(amttls.Response{}, errors.New("not read")).AnyTimes()
+			mockWSMAN.EXPECT().GetIPSIEEE8021xSettings().Return(ieee8021x.Response{}, errors.New("not read")).AnyTimes()
+
+			var gotBody syncPayload
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			ctx := &Context{AMTCommand: mockAMT, SkipCertCheck: true}
+			baseCmd := &AMTBaseCmd{HECIAvailable: true}
+
+			err := SyncDeviceInfoHelper(ctx, baseCmd, mockWSMAN, server.URL+"/api/v1/devices", "token-123", "12345678-1234-1234-1234-123456789ABC")
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, gotBody.ConnectionType)
+		})
+	}
+}
+
 func TestSyncDeviceInfoHelper_OmitsUnavailableSerialNumber(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -3412,4 +3474,70 @@ func TestInfoService_SyncDeviceInfoWithResult_VerifiesServerResponse(t *testing.
 			assert.Equal(t, tt.wantStatus, result.Status)
 		})
 	}
+}
+
+func TestInfoService_syncConnectionType(t *testing.T) {
+	tests := []struct {
+		name    string
+		service InfoService
+		result  *InfoResult
+		want    string
+	}{
+		{name: "no result", want: ""},
+		{name: "remote access status not read", result: &InfoResult{}, want: ""},
+		{
+			name:   "MPS hostname configured",
+			result: &InfoResult{RAS: &amt.RemoteAccessStatus{MPSHostname: "mps.example.com"}},
+			want:   "CIRA",
+		},
+		{
+			name:    "AMT confirmed no MPS",
+			service: InfoService{mpsRead: true},
+			result:  &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:    "Direct",
+		},
+		{
+			name:    "MPS read failed",
+			service: InfoService{mpsRead: true, mpsErr: assert.AnError},
+			result:  &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:    "",
+		},
+		{
+			name:   "MPS not read",
+			result: &InfoResult{RAS: &amt.RemoteAccessStatus{}},
+			want:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.service.syncConnectionType(tt.result))
+		})
+	}
+}
+
+func TestInfoService_buildDeviceCreatePayload_ConnectionType(t *testing.T) {
+	service := &InfoService{}
+	result := &InfoResult{
+		UUID: "12345678-1234-1234-1234-123456789ABC",
+		RAS:  &amt.RemoteAccessStatus{MPSHostname: "mps.example.com"},
+	}
+
+	body, _, err := service.buildDeviceCreatePayload(result, nil, time.Now())
+	require.NoError(t, err)
+
+	var got map[string]any
+
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "CIRA", got["connectionType"])
+
+	result.RAS = nil
+
+	body, _, err = service.buildDeviceCreatePayload(result, nil, time.Now())
+	require.NoError(t, err)
+
+	got = map[string]any{}
+
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.NotContains(t, got, "connectionType")
 }

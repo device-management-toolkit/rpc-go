@@ -1,3 +1,24 @@
+# [3.1.0](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.3...v3.1.0) (2026-12-16)
+
+
+### Features
+
+* send connectionType when registering device ([#1401](https://github.com/device-management-toolkit/rpc-go/issues/1401)) ([0837192](https://github.com/device-management-toolkit/rpc-go/commit/08371929bb85aab0cb9590291b9bfcf4bc600bb4)), closes [device-management-toolkit/console#843](https://github.com/device-management-toolkit/console/issues/843) [device-management-toolkit/console#1382](https://github.com/device-management-toolkit/console/issues/1382)
+
+## [3.0.3](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.2...v3.0.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **local:** detect an LMS connection reset on Windows ([#1737](https://github.com/device-management-toolkit/rpc-go/issues/1737)) ([6e2962c](https://github.com/device-management-toolkit/rpc-go/commit/6e2962c19957a560764a743cd14034ea587ea5b5))
+
+## [3.0.2](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.1...v3.0.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **heci:** retry a busy MEI client connect on Windows ([#1736](https://github.com/device-management-toolkit/rpc-go/issues/1736)) ([e368ea7](https://github.com/device-management-toolkit/rpc-go/commit/e368ea73b8847dec06f25f7d2c001fad1dfe447b))
+
 ## [3.0.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.0...v3.0.1) (2026-12-15)
 
 

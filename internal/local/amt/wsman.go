@@ -14,7 +14,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman"
@@ -271,7 +270,7 @@ func lmsUpButUnready(err error) bool {
 
 	return errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET)
+		IsConnectionReset(err)
 }
 
 // dialTargetIsLoopback reports whether a failed dial's target address is a
