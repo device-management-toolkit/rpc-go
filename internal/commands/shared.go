@@ -48,6 +48,7 @@ type Context struct {
 	TenantID         string
 	AMTPassword      string // Centralized AMT admin password (from global flag/env or interactive prompt)
 	ServerAuthFlags
+	AuthNotRequired bool
 }
 
 // CredentialCLI describes a sensitive value and its CLI flag aliases.
