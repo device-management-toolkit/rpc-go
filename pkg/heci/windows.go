@@ -418,6 +418,12 @@ func (heci *Driver) doIoctl(controlCode uint32, inBuf *byte, intsize uint32, out
 }
 
 func (heci *Driver) SendMessage(buffer []byte, done *uint32) (bytesWritten int, err error) {
+	// A failed connect leaves the handle cleared. Report that, not the
+	// "handle is invalid" WriteFile would return (parity with Linux).
+	if !heci.hasDevice() {
+		return 0, ErrDeviceNotInitialized
+	}
+
 	var overlapped windows.Overlapped
 
 	overlapped.HEvent, err = windows.CreateEvent(nil, 0, 0, nil)
@@ -462,7 +468,16 @@ func (heci *Driver) SendMessage(buffer []byte, done *uint32) (bytesWritten int, 
 	return int(*done), nil
 }
 
+// hasDevice reports whether the MEI device handle is open.
+func (heci *Driver) hasDevice() bool {
+	return heci.meiDevice != 0 && heci.meiDevice != windows.InvalidHandle
+}
+
 func (heci *Driver) ReceiveMessage(buffer []byte, done *uint32) (bytesRead int, err error) {
+	if !heci.hasDevice() {
+		return 0, ErrDeviceNotInitialized
+	}
+
 	var overlapped windows.Overlapped
 
 	overlapped.HEvent, err = windows.CreateEvent(nil, 0, 0, nil)

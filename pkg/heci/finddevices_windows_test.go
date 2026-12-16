@@ -144,3 +144,17 @@ func TestConnectOpenedDeviceStopsAtTheFailedStep(t *testing.T) {
 	assert.False(t, secondRan)
 	assert.Equal(t, windows.Handle(0), h.meiDevice)
 }
+
+func TestSendAndReceiveNeedAnOpenDevice(t *testing.T) {
+	for _, handle := range []windows.Handle{0, windows.InvalidHandle} {
+		h := &Driver{meiDevice: handle}
+
+		var done uint32
+
+		_, err := h.SendMessage([]byte{0x01}, &done)
+		assert.ErrorIs(t, err, ErrDeviceNotInitialized)
+
+		_, err = h.ReceiveMessage(make([]byte, 1), &done)
+		assert.ErrorIs(t, err, ErrDeviceNotInitialized)
+	}
+}

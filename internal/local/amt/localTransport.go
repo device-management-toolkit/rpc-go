@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/device-management-toolkit/rpc-go/v2/internal/lm"
-	"github.com/device-management-toolkit/rpc-go/v2/pkg/heci"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -42,6 +41,10 @@ type LocalTransport struct {
 
 	lmeListenMu   sync.Mutex
 	lmeListenDone chan struct{}
+
+	// initErr is the result of the last Initialize. While it is set the device
+	// is not usable, and RoundTrip returns it instead of a secondary error.
+	initErr error
 }
 
 // NewLocalTransport returns a LocalTransport that speaks cleartext HTTP over
@@ -80,16 +83,18 @@ func newLocalTransport(tlsConfig *cryptotls.Config, port uint32) *LocalTransport
 		tlsConfig: tlsConfig,
 	}
 
-	err := t.local.Initialize()
-	if err != nil {
-		if heci.IsReadTimeout(err) {
-			logrus.Warn(err)
-		} else {
-			logrus.Error(err)
-		}
-	}
+	// Initialize logs its own failure; RoundTrip returns it to the caller.
+	_ = t.initialize()
 
 	return t
+}
+
+// initialize opens the LME connection and records the outcome, so a later
+// successful Initialize clears an earlier failure.
+func (l *LocalTransport) initialize() error {
+	l.initErr = l.local.Initialize()
+
+	return l.initErr
 }
 
 // Close closes the LME connection and releases the MEI device
@@ -105,6 +110,10 @@ func (l *LocalTransport) Close() error {
 
 // Custom dialer function
 func (l *LocalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if l.initErr != nil {
+		return nil, l.initErr
+	}
+
 	// Serialize once so retries resend the same pre-chunked bytes.
 	rawRequest, err := serializeHTTPRequest(r)
 	if err != nil {
@@ -144,7 +153,7 @@ func (l *LocalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		// Close MEI to unblock the prior Listen goroutine, then reinit for a clean APF handshake.
 		_ = l.local.Close()
 
-		if initErr := l.local.Initialize(); initErr != nil {
+		if initErr := l.initialize(); initErr != nil {
 			logrus.Warnf("reinitializing LME after transient error failed: %v", initErr)
 
 			return nil, fmt.Errorf("reinitialize LME: %w", initErr)

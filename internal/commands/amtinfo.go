@@ -729,9 +729,29 @@ func WithAutoRegister(enabled bool) InfoServiceOption {
 
 // syncPayload mirrors the expected JSON body for the PATCH request
 type syncPayload struct {
-	GUID       string         `json:"guid"`
-	Hostname   string         `json:"hostname"`
-	DeviceInfo syncDeviceInfo `json:"deviceInfo"`
+	GUID           string         `json:"guid"`
+	Hostname       string         `json:"hostname"`
+	ConnectionType string         `json:"connectionType,omitempty"` // CIRA or Direct; omitted when unknown
+	DeviceInfo     syncDeviceInfo `json:"deviceInfo"`
+}
+
+// syncConnectionType reports how the device reaches Console, for the sync payloads.
+// It is CIRA when AMT has an MPS configured, Direct when AMT confirmed it has none,
+// and empty when that could not be read, so Console keeps what it already has.
+func (s *InfoService) syncConnectionType(result *InfoResult) string {
+	if result == nil || result.RAS == nil {
+		return ""
+	}
+
+	if strings.TrimSpace(result.RAS.MPSHostname) != "" {
+		return device.ConnectionTypeCIRA
+	}
+
+	if s.mpsRead && s.mpsErr == nil && s.mpsCount == 0 {
+		return device.ConnectionTypeDirect
+	}
+
+	return ""
 }
 
 type syncDeviceInfo struct {
@@ -830,8 +850,9 @@ func (s *InfoService) SyncDeviceInfoWithResult(ctx *Context, result *InfoResult,
 	endpoint := urlArg
 
 	payload := syncPayload{
-		GUID:     result.UUID,
-		Hostname: s.getCreateHostname(result),
+		GUID:           result.UUID,
+		Hostname:       s.getCreateHostname(result),
+		ConnectionType: s.syncConnectionType(result),
 		DeviceInfo: syncDeviceInfo{
 			SerialNumber: result.SerialNumber,
 			FWVersion:    result.AMT,
@@ -1097,12 +1118,14 @@ func (s *InfoService) buildDeviceCreatePayload(result *InfoResult, discovered *b
 	}
 
 	createPayload := struct {
-		GUID       string            `json:"guid"`
-		Hostname   string            `json:"hostname"`
-		DeviceInfo *deviceInfoCreate `json:"deviceInfo,omitempty"`
+		GUID           string            `json:"guid"`
+		Hostname       string            `json:"hostname"`
+		ConnectionType string            `json:"connectionType,omitempty"`
+		DeviceInfo     *deviceInfoCreate `json:"deviceInfo,omitempty"`
 	}{
-		GUID:     result.UUID,
-		Hostname: hostname,
+		GUID:           result.UUID,
+		Hostname:       hostname,
+		ConnectionType: s.syncConnectionType(result),
 	}
 
 	elevated := isElevated()
@@ -1222,6 +1245,9 @@ func SyncDeviceInfoHelper(ctx *Context, baseCmd *AMTBaseCmd, wsman interfaces.WS
 		Lan:          true,
 		DNS:          true,
 		Cert:         true,
+		// With a WSMAN client the sync can read whether AMT has an MPS configured,
+		// so Console learns the connectionType the device really ended up with.
+		Ras: wsman != nil,
 	}
 
 	log.Debug("Initializing info service for sync")
@@ -1248,17 +1274,28 @@ func SyncDeviceInfoHelper(ctx *Context, baseCmd *AMTBaseCmd, wsman interfaces.WS
 		result.UUID = guid
 	}
 
-	auth := &ServerAuthFlags{
-		AuthToken:    token,
-		AuthUsername: ctx.AuthUsername,
-		AuthPassword: ctx.AuthPassword,
-		AuthEndpoint: ctx.AuthEndpoint,
-	}
+	auth := syncAuthFlags(ctx, token)
 
 	// Activation/deactivation syncs mark devices as explicitly provisioned (not discovered)
 	explicitlyProvisioned := false
 
 	return service.SyncDeviceInfo(ctx, result, endpoint, auth, &explicitlyProvisioned)
+}
+
+// syncAuthFlags prevents a sync from re-authenticating after auth has already
+// been determined unnecessary, while preserving an explicit bearer token.
+func syncAuthFlags(ctx *Context, token string) *ServerAuthFlags {
+	auth := &ServerAuthFlags{AuthToken: token}
+
+	if ctx.AuthNotRequired {
+		return auth
+	}
+
+	auth.AuthUsername = ctx.AuthUsername
+	auth.AuthPassword = ctx.AuthPassword
+	auth.AuthEndpoint = ctx.AuthEndpoint
+
+	return auth
 }
 
 // populateDiscoveryFields fills additional device discovery fields into the sync payload.
