@@ -574,6 +574,68 @@ func TestDeactivateCmd_AuthenticateWithConsole(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "authentication required")
 	})
+
+	t.Run("auth-disabled result is reused", func(t *testing.T) {
+		loginRequests := 0
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			loginRequests++
+
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":""}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		ctx := &Context{}
+		ctx.AuthUsername = "admin"
+		ctx.AuthPassword = "anything"
+		ctx.AuthEndpoint = "/api/v1/authorize"
+		ctx.SkipCertCheck = true
+
+		cmd := &DeactivateCmd{}
+		first, err := cmd.authenticateWithConsole(ctx, srv.URL)
+		assert.NoError(t, err)
+		assert.Empty(t, first)
+
+		second, err := cmd.authenticateWithConsole(ctx, srv.URL)
+		assert.NoError(t, err)
+		assert.Empty(t, second)
+		assert.Equal(t, 1, loginRequests)
+
+		syncAuth := syncAuthFlags(ctx, second)
+		assert.Empty(t, syncAuth.AuthUsername)
+		assert.Empty(t, syncAuth.AuthPassword)
+		assert.Empty(t, syncAuth.AuthEndpoint)
+	})
+}
+
+func TestSyncAuthFlags(t *testing.T) {
+	t.Run("auth-disabled clears username and password", func(t *testing.T) {
+		ctx := &Context{}
+		ctx.AuthNotRequired = true
+		ctx.AuthUsername = "admin"
+		ctx.AuthPassword = "anything"
+		ctx.AuthEndpoint = "/api/v1/authorize"
+
+		auth := syncAuthFlags(ctx, "")
+
+		assert.Empty(t, auth.AuthToken)
+		assert.Empty(t, auth.AuthUsername)
+		assert.Empty(t, auth.AuthPassword)
+		assert.Empty(t, auth.AuthEndpoint)
+	})
+
+	t.Run("explicit token is preserved", func(t *testing.T) {
+		ctx := &Context{}
+		ctx.AuthNotRequired = true
+		ctx.AuthUsername = "admin"
+		ctx.AuthPassword = "anything"
+
+		auth := syncAuthFlags(ctx, "explicit-token")
+
+		assert.Equal(t, "explicit-token", auth.AuthToken)
+		assert.Empty(t, auth.AuthUsername)
+		assert.Empty(t, auth.AuthPassword)
+	})
 }
 
 func TestDeactivateCmd_ResolveGUID(t *testing.T) {

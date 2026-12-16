@@ -531,7 +531,7 @@ func TestAddDeviceToConsole_Success(t *testing.T) {
 	ctx := &commands.Context{}
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "test-guid", "amt-pass", "mebx-pass", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "test-guid", "amt-pass", "mebx-pass", "", false, "", cfg)
 	assert.NoError(t, err)
 }
 
@@ -549,6 +549,7 @@ func TestAddDeviceToConsole_FallbackToPatch(t *testing.T) {
 			require.NotNil(t, p.DeviceInfo)
 			require.NotNil(t, p.DeviceInfo.Discovered)
 			assert.False(t, *p.DeviceInfo.Discovered)
+			assert.Equal(t, device.ConnectionTypeDirect, p.ConnectionType)
 
 			w.WriteHeader(http.StatusConflict)
 
@@ -563,6 +564,7 @@ func TestAddDeviceToConsole_FallbackToPatch(t *testing.T) {
 		require.NoError(t, json.Unmarshal(body, &p))
 		require.NotNil(t, p.DeviceInfo)
 		assert.Nil(t, p.DeviceInfo.Discovered)
+		assert.NotContains(t, string(body), "connectionType", "an existing record keeps its connectionType")
 
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -572,7 +574,7 @@ func TestAddDeviceToConsole_FallbackToPatch(t *testing.T) {
 	ctx := &commands.Context{}
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, device.ConnectionTypeDirect, cfg)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, callCount, "should have called POST then PATCH")
 }
@@ -585,6 +587,7 @@ func TestAddDeviceToConsole_CIRASetsMPSFields(t *testing.T) {
 		require.NoError(t, json.Unmarshal(body, &p))
 		assert.Equal(t, "admin", p.MPSUsername)
 		assert.Equal(t, "mps-pass", p.MPSPassword)
+		assert.Equal(t, device.ConnectionTypeCIRA, p.ConnectionType)
 
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -594,7 +597,7 @@ func TestAddDeviceToConsole_CIRASetsMPSFields(t *testing.T) {
 	ctx := &commands.Context{}
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "mps-pass", true, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "mps-pass", true, device.ConnectionTypeCIRA, cfg)
 	assert.NoError(t, err)
 }
 
@@ -606,6 +609,7 @@ func TestAddDeviceToConsole_NoCIRAClearsMPSFields(t *testing.T) {
 		require.NoError(t, json.Unmarshal(body, &p))
 		assert.Empty(t, p.MPSUsername)
 		assert.Empty(t, p.MPSPassword)
+		assert.Equal(t, device.ConnectionTypeDirect, p.ConnectionType)
 
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -615,8 +619,54 @@ func TestAddDeviceToConsole_NoCIRAClearsMPSFields(t *testing.T) {
 	ctx := &commands.Context{}
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "mps-pass", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "mps-pass", false, device.ConnectionTypeDirect, cfg)
 	assert.NoError(t, err)
+}
+
+func TestAddDeviceToConsole_UnknownConnectionTypeIsOmitted(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		assert.NotContains(t, string(body), "connectionType")
+
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+
+	cmd := &ActivateCmd{Hostname: "host"}
+
+	err := cmd.addDeviceToConsole(&commands.Context{}, server.URL, "token", "guid", "pass", "", "", false, "", &config.Configuration{})
+	assert.NoError(t, err)
+}
+
+func TestProfileHasCIRA(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		cert    string
+		want    bool
+		wantCT  string
+	}{
+		{name: "address and certificate", address: "mps.example.com", cert: "cert", want: true, wantCT: device.ConnectionTypeCIRA},
+		{name: "address without certificate", address: "mps.example.com", want: false, wantCT: device.ConnectionTypeDirect},
+		{name: "certificate without address", cert: "cert", want: false, wantCT: device.ConnectionTypeDirect},
+		{name: "neither", want: false, wantCT: device.ConnectionTypeDirect},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Configuration{}
+			cfg.Configuration.AMTSpecific.CIRA.MPSAddress = tt.address
+			cfg.Configuration.AMTSpecific.CIRA.MPSCert = tt.cert
+
+			got := profileHasCIRA(cfg)
+
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantCT, profileConnectionType(got))
+		})
+	}
 }
 
 func TestAddDeviceToConsole_FriendlyNameFallsBackToOSHostname(t *testing.T) {
@@ -638,7 +688,7 @@ func TestAddDeviceToConsole_FriendlyNameFallsBackToOSHostname(t *testing.T) {
 	ctx := &commands.Context{}
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, "", cfg)
 	assert.NoError(t, err)
 }
 
@@ -663,7 +713,7 @@ func TestAddDeviceToConsole_HostnameDefaultsToLocalIPWithoutCIRA(t *testing.T) {
 	cfg := &config.Configuration{}
 
 	// Without CIRA, default hostname should be local IP.
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, "", cfg)
 	assert.NoError(t, err)
 }
 
@@ -915,7 +965,7 @@ func TestAddDeviceToConsole_CustomDevicesEndpoint(t *testing.T) {
 	ctx.DevicesEndpoint = server.URL + "/custom/v2/devices"
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "test-guid", "amt-pass", "mebx-pass", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "test-guid", "amt-pass", "mebx-pass", "", false, "", cfg)
 	assert.NoError(t, err)
 }
 
@@ -943,7 +993,7 @@ func TestAddDeviceToConsole_CustomDevicesEndpoint_FallbackToPatch(t *testing.T) 
 	ctx.DevicesEndpoint = server.URL + "/custom/v2/devices"
 	cfg := &config.Configuration{}
 
-	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, cfg)
+	err := cmd.addDeviceToConsole(ctx, server.URL, "token", "guid", "pass", "", "", false, "", cfg)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, callCount, "should have called POST then PATCH")
 }
@@ -1123,6 +1173,8 @@ func TestRunLocalActivation_Failure_StillAttemptsPostActivationSync(t *testing.T
 	mockAMT.EXPECT().GetDNSSuffix().Return("amt.example.com", nil)
 	mockAMT.EXPECT().GetOSDNSSuffix().Return("example.com", nil)
 	mockAMT.EXPECT().GetCertificateHashes().Return([]amt.CertHashEntry{}, nil)
+	// The sync asks for the remote access status once it has a WSMAN client.
+	mockAMT.EXPECT().GetRemoteAccessConnectionStatus().Return(amt.RemoteAccessStatus{}, errors.New("not available")).AnyTimes()
 
 	patchCalled := 0
 

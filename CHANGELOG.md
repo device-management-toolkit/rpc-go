@@ -1,3 +1,17 @@
+## [3.1.1](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.0...v3.1.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* continue activation with auth-disabled in Console ([#1761](https://github.com/device-management-toolkit/rpc-go/issues/1761)) ([c1c0f93](https://github.com/device-management-toolkit/rpc-go/commit/c1c0f93ef2919e22971ac86f58b656af7a5c6a2d))
+
+# [3.1.0](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.3...v3.1.0) (2026-12-16)
+
+
+### Features
+
+* send connectionType when registering device ([#1401](https://github.com/device-management-toolkit/rpc-go/issues/1401)) ([0837192](https://github.com/device-management-toolkit/rpc-go/commit/08371929bb85aab0cb9590291b9bfcf4bc600bb4)), closes [device-management-toolkit/console#843](https://github.com/device-management-toolkit/console/issues/843) [device-management-toolkit/console#1382](https://github.com/device-management-toolkit/console/issues/1382)
+
 ## [3.0.3](https://github.com/device-management-toolkit/rpc-go/compare/v3.0.2...v3.0.3) (2026-12-15)
 
 
