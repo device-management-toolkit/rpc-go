@@ -26,6 +26,8 @@ github.com/danieljoos/wincred v1.2.3 h1:v7dZC2x32Ut3nEfRH+vhoZGvN72+dQ/snVXo/vMF
 github.com/danieljoos/wincred v1.2.3/go.mod h1:6qqX0WNrS4RzPZ1tnroDzq9kY3fu1KwE7MRLQK4X0bs=
 github.com/device-management-toolkit/go-wsman-messages/v2 v2.52.2 h1:TJ+dcxmAACbh1fwXQpqt8itpigXYXxU7QrxOw8moVSs=
 github.com/device-management-toolkit/go-wsman-messages/v2 v2.52.2/go.mod h1:1CwXpsKcv4JRlFyPvbv3g30LB1cwIA/4rtKyO5KgrKc=
+github.com/device-management-toolkit/go-wsman-messages/v2 v2.52.3-0.20261217071428-841d6caf8caf h1:FVYOApTAZxHAh3q2pCfHpAlvwL5KaNl8SLczSjpvOPY=
+github.com/device-management-toolkit/go-wsman-messages/v2 v2.52.3-0.20261217071428-841d6caf8caf/go.mod h1:1CwXpsKcv4JRlFyPvbv3g30LB1cwIA/4rtKyO5KgrKc=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/geoffgarside/ber v1.1.0 h1:qTmFG4jJbwiSzSXoNJeHcOprVzZ8Ulde2Rrrifu5U9w=
