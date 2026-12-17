@@ -12,7 +12,14 @@ import (
 	"syscall"
 )
 
-// IsConnectionReset reports whether err is a connection reset by the peer.
+// IsConnectionReset reports whether err is a connection dropped by the peer:
+// a reset or an abort.
 func IsConnectionReset(err error) bool {
-	return errors.Is(err, syscall.ECONNRESET)
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED)
+}
+
+// isConnectionRefused reports whether err is a refused connection, which is
+// what a dial gets when nothing listens on the port.
+func isConnectionRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
 }

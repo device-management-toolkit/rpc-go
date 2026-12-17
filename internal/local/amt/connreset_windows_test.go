@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"golang.org/x/sys/windows"
 )
 
 func TestIsConnectionResetOnWindows(t *testing.T) {
@@ -47,4 +48,18 @@ func TestLmsUpButUnreadyOnWinsockReset(t *testing.T) {
 	err := &net.OpError{Op: "read", Net: "tcp", Err: fmt.Errorf("wsarecv: %w", syscall.WSAECONNRESET)}
 
 	assert.True(t, lmsUpButUnready(err))
+}
+
+func TestWinsockAbortAndRefused(t *testing.T) {
+	// A peer that closes before reading the TLS hello shows up as "wsarecv: An
+	// established connection was aborted by the software in your host machine."
+	aborted := &net.OpError{Op: "read", Net: "tcp", Err: fmt.Errorf("wsarecv: %w", syscall.WSAECONNABORTED)}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: fmt.Errorf("connectex: %w", windows.WSAECONNREFUSED)}
+
+	assert.True(t, IsConnectionReset(aborted))
+	assert.True(t, lmsUpButUnready(aborted))
+
+	assert.True(t, isConnectionRefused(refused))
+	assert.False(t, IsConnectionReset(refused))
+	assert.False(t, lmsUpButUnready(refused))
 }
