@@ -2,7 +2,6 @@ package lm
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 const (
 	lmeForwardRequest = "tcpip-forward"
 	lmeChannelLimit   = 8
-	lmeChannelWordEnd = 5
 	lmeOpenAttempts   = 3
 	lmeOpenBackoff    = 100 * time.Millisecond
 )
@@ -180,11 +178,10 @@ func (t *lmeTransport) process(frame []byte, processor *apf.Processor) error {
 		return nil
 	}
 
-	if len(frame) < lmeChannelWordEnd {
-		return io.ErrUnexpectedEOF
+	number, err := apf.ChannelNumber(frame)
+	if err != nil {
+		return err
 	}
-
-	number := binary.BigEndian.Uint32(frame[1:lmeChannelWordEnd])
 
 	t.mu.Lock()
 	entry := t.channels[number]
@@ -302,6 +299,8 @@ func (t *lmeTransport) open(ctx context.Context, port uint32, generation uint64)
 
 		var openErr *apf.ChannelOpenError
 		if !errors.As(err, &openErr) {
+			_ = entry.channel.Close()
+
 			if ctx.Err() != nil {
 				t.failure(err)
 			}

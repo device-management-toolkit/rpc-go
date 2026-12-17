@@ -176,7 +176,9 @@ func NewExecutor(config ExecutorConfig) (Executor, error) {
 		// On TLS-enforced AMT the active local port is 16993; aim the first
 		// CHANNEL_OPEN there so RPS doesn't have to issue a port_switch just
 		// to get past the activation handshake.
+		lmePort := port
 		if config.LocalTlsEnforced {
+			lmePort = "16993"
 			lme.SetPort(16993)
 		}
 
@@ -186,7 +188,7 @@ func NewExecutor(config ExecutorConfig) (Executor, error) {
 
 		log.WithFields(log.Fields{
 			"lme_perf": "platform", "local_tls_enforced": config.LocalTlsEnforced,
-			"first_channel_port": port, "tls_tunnel_requested": config.TLSTunnel,
+			"first_channel_port": lmePort, "tls_tunnel_requested": config.TLSTunnel,
 		}).Debug("LME transport selection")
 
 		if err := client.localManagement.Initialize(); err != nil {
