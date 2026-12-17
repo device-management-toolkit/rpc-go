@@ -2,12 +2,14 @@ package lm
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
+	"github.com/device-management-toolkit/rpc-go/v2/pkg/heci"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
 )
 
@@ -45,10 +47,10 @@ func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
 	transport := lme.persistent
 	if transport != nil {
 		transport.mu.Lock()
-		failed := transport.err != nil
+		failure := transport.err
 		transport.mu.Unlock()
 
-		if failed {
+		if failure != nil {
 			transport.shutdown()
 
 			select {
@@ -57,7 +59,7 @@ func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
 				return ctx.Err()
 			}
 
-			if err := lme.Initialize(); err != nil {
+			if err := lme.recoverPersistent(failure); err != nil {
 				return err
 			}
 
@@ -78,17 +80,44 @@ func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
 		port = defaultLMEPort
 	}
 
-	if err := transport.open(ctx, port); err != nil {
+	if err := transport.open(ctx, port, lme.streamGeneration+1); err != nil {
 		return err
 	}
 
 	lme.streamGeneration++
 
-	transport.mu.Lock()
-	transport.current.generation = lme.streamGeneration
-	transport.mu.Unlock()
-
 	return nil
+}
+
+func (lme *LMEConnection) recoverPersistent(failure error) error {
+	if errors.Is(failure, heci.ErrDeviceReinitialized) {
+		return lme.ReestablishAPF()
+	}
+
+	return lme.Initialize()
+}
+
+func (lme *LMEConnection) ForwardVersion(port uint32) uint64 {
+	transport := lme.persistentTransport()
+	if transport == nil {
+		return 0
+	}
+
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+
+	return transport.forwardEpoch[port]
+}
+
+func (lme *LMEConnection) WaitForForward(ctx context.Context, port uint32, version uint64) error {
+	transport := lme.persistentTransport()
+	if transport == nil {
+		return io.ErrClosedPipe
+	}
+
+	entry := &lmeChannel{forwardEpoch: version}
+
+	return transport.waitRetry(ctx, entry, port, 1, 0)
 }
 
 func (lme *LMEConnection) receivePersistent() ([]byte, int, error) {

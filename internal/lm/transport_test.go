@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
+	"github.com/device-management-toolkit/rpc-go/v2/pkg/heci"
+	"github.com/device-management-toolkit/rpc-go/v2/pkg/pthi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,14 +71,14 @@ func nextTransportFrame(t *testing.T, peer *transportPeer, kind byte) []byte {
 	}
 }
 
-func openTransportChannel(t *testing.T, peer *transportPeer, window uint32) uint32 {
+func openTransportChannel(t *testing.T, peer *transportPeer, window uint32, generation uint64) uint32 {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
 	opened := make(chan error, 1)
-	go func() { opened <- peer.transport.open(ctx, defaultLMEPort) }()
+	go func() { opened <- peer.transport.open(ctx, defaultLMEPort, generation) }()
 
 	frame := nextTransportFrame(t, peer, apf.APF_CHANNEL_OPEN)
 	local, err := apf.ChannelOpenSender(frame)
@@ -96,11 +99,11 @@ func openTransportChannel(t *testing.T, peer *transportPeer, window uint32) uint
 func TestPersistentTransportRotatesWithoutReaderRestart(t *testing.T) {
 	peer := newTransportPeer(t)
 	for index := uint32(1); index <= 40; index++ {
-		local := openTransportChannel(t, peer, 16)
+		local := openTransportChannel(t, peer, 16, uint64(index)*7)
 		require.Equal(t, index, local)
 
 		generation, stream := peer.transport.startStream()
-		require.Equal(t, uint64(index), generation)
+		require.Equal(t, uint64(index)*7, generation)
 
 		peer.incoming <- apf.BuildChannelCloseBytes(0)
 
@@ -126,7 +129,7 @@ func TestPersistentTransportRotatesWithoutReaderRestart(t *testing.T) {
 
 func TestPersistentTransportPendingCloseAndWindow(t *testing.T) {
 	peer := newTransportPeer(t)
-	local := openTransportChannel(t, peer, 3)
+	local := openTransportChannel(t, peer, 3, 1)
 	peer.transport.mu.Lock()
 	channel := peer.transport.current.channel
 	peer.transport.mu.Unlock()
@@ -158,7 +161,7 @@ func TestPersistentTransportPendingCloseAndWindow(t *testing.T) {
 
 	peer.incoming <- apf.BuildChannelCloseBytes(local)
 
-	openTransportChannel(t, peer, 3)
+	openTransportChannel(t, peer, 3, 1)
 }
 
 func TestPersistentTransportForwardAndFailure(t *testing.T) {
@@ -167,9 +170,9 @@ func TestPersistentTransportForwardAndFailure(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	require.ErrorIs(t, peer.transport.open(ctx, defaultLMEPort), context.Canceled)
+	require.ErrorIs(t, peer.transport.open(ctx, defaultLMEPort, 1), context.Canceled)
 	peer.transport.OnGlobalRequest(apf.GlobalRequest{RequestType: "tcpip-forward", Port: defaultLMEPort})
-	openTransportChannel(t, peer, 16)
+	openTransportChannel(t, peer, 16, 1)
 
 	_, stream := peer.transport.startStream()
 	peer.incoming <- []byte{apf.APF_DISCONNECT, 0, 0, 0, 11}
@@ -186,7 +189,7 @@ func TestPersistentTransportOpenFailures(t *testing.T) {
 
 			var retired uint32
 			if reason == 4 {
-				retired = openTransportChannel(t, peer, 16)
+				retired = openTransportChannel(t, peer, 16, 1)
 				peer.transport.retire()
 				nextTransportFrame(t, peer, apf.APF_CHANNEL_CLOSE)
 			}
@@ -195,7 +198,7 @@ func TestPersistentTransportOpenFailures(t *testing.T) {
 			defer cancel()
 
 			opened := make(chan error, 1)
-			go func() { opened <- peer.transport.open(ctx, defaultLMEPort) }()
+			go func() { opened <- peer.transport.open(ctx, defaultLMEPort, 1) }()
 
 			frame := nextTransportFrame(t, peer, apf.APF_CHANNEL_OPEN)
 			local, err := apf.ChannelOpenSender(frame)
@@ -242,7 +245,7 @@ func TestPersistentTransportOpenFailures(t *testing.T) {
 func TestPersistentTransportSlotLimit(t *testing.T) {
 	peer := newTransportPeer(t)
 	for index := 0; index < lmeChannelLimit; index++ {
-		openTransportChannel(t, peer, 16)
+		openTransportChannel(t, peer, 16, 1)
 		peer.transport.retire()
 		nextTransportFrame(t, peer, apf.APF_CHANNEL_CLOSE)
 	}
@@ -250,22 +253,34 @@ func TestPersistentTransportSlotLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
-	require.ErrorIs(t, peer.transport.open(ctx, defaultLMEPort), context.DeadlineExceeded)
+	require.ErrorIs(t, peer.transport.open(ctx, defaultLMEPort, 1), context.DeadlineExceeded)
+	peer.transport.mu.Lock()
+	require.ErrorIs(t, peer.transport.err, context.DeadlineExceeded)
+	peer.transport.mu.Unlock()
 
 	select {
 	case <-peer.outgoing:
 		t.Fatal("opened a ninth pending channel")
 	default:
 	}
+}
+
+func TestPersistentTransportReclaimsFullPoolBeforeDeadline(t *testing.T) {
+	peer := newTransportPeer(t)
+	for index := 0; index < lmeChannelLimit; index++ {
+		openTransportChannel(t, peer, 16, 1)
+		peer.transport.retire()
+		nextTransportFrame(t, peer, apf.APF_CHANNEL_CLOSE)
+	}
 
 	peer.incoming <- apf.BuildChannelCloseBytes(1)
 
-	require.Equal(t, uint32(9), openTransportChannel(t, peer, 16))
+	require.Equal(t, uint32(9), openTransportChannel(t, peer, 16, 1))
 }
 
 func TestPersistentTransportCreditsOnlyAfterDelivery(t *testing.T) {
 	peer := newTransportPeer(t)
-	local := openTransportChannel(t, peer, 16)
+	local := openTransportChannel(t, peer, 16, 1)
 
 	_, stream := peer.transport.startStream()
 	peer.incoming <- apf.BuildChannelDataBytes(local, []byte("12345678"))
@@ -313,4 +328,158 @@ func TestPersistentTransportWindowConfiguration(t *testing.T) {
 			require.Equal(t, expected, lmeRXWindow())
 		})
 	}
+}
+
+type persistentRead struct {
+	frame []byte
+	err   error
+}
+
+type persistentDevice struct {
+	heci.Interface
+	reads  chan persistentRead
+	opened atomic.Int32
+	closed atomic.Int32
+}
+
+func (d *persistentDevice) Init(bool, bool) error {
+	d.opened.Add(1)
+
+	return nil
+}
+
+func (d *persistentDevice) Close()                { d.closed.Add(1) }
+func (d *persistentDevice) GetBufferSize() uint32 { return 128 }
+
+func (d *persistentDevice) ReceiveMessage(buffer []byte, _ *uint32) (int, error) {
+	select {
+	case incoming := <-d.reads:
+		return copy(buffer, incoming.frame), incoming.err
+	case <-time.After(5 * time.Millisecond):
+		return 0, heci.ErrReadTimeout
+	}
+}
+
+func (d *persistentDevice) SendMessage(frame []byte, _ *uint32) (int, error) {
+	switch frame[0] {
+	case apf.APF_PROTOCOLVERSION:
+		for _, port := range []uint32{defaultLMEPort, 623} {
+			request := binary.BigEndian.AppendUint32([]byte{apf.APF_GLOBAL_REQUEST}, uint32(len(lmeForwardRequest)))
+			request = append(request, lmeForwardRequest...)
+			request = append(request, 1)
+			request = binary.BigEndian.AppendUint32(request, 0)
+
+			request = binary.BigEndian.AppendUint32(request, port)
+			d.reads <- persistentRead{frame: request}
+		}
+	case apf.APF_CHANNEL_OPEN:
+		local, err := apf.ChannelOpenSender(frame)
+		if err != nil {
+			return 0, err
+		}
+
+		confirmation := binary.BigEndian.AppendUint32([]byte{apf.APF_CHANNEL_OPEN_CONFIRMATION}, local)
+		confirmation = binary.BigEndian.AppendUint32(confirmation, 3)
+
+		confirmation = binary.BigEndian.AppendUint32(confirmation, 64)
+		d.reads <- persistentRead{frame: confirmation}
+	}
+
+	return len(frame), nil
+}
+
+func TestPersistentTransportRecoveryAtHECIBoundary(t *testing.T) {
+	device := &persistentDevice{reads: make(chan persistentRead, 16)}
+	connection := &LMEConnection{Command: pthi.Command{Heci: device}, forwardPorts: map[uint32]bool{defaultLMEPort: true}}
+
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	require.NoError(t, connection.OpenTLSChannel(ctx))
+	generation, stream := connection.StartTLSStream()
+	require.Equal(t, uint64(1), generation)
+	require.NoError(t, connection.Send([]byte("request")))
+
+	device.reads <- persistentRead{err: heci.ErrDeviceReinitialized}
+
+	event := <-stream
+	require.ErrorIs(t, event.Err, heci.ErrDeviceReinitialized)
+	connection.RetireTLSChannel()
+	require.NoError(t, connection.OpenTLSChannel(ctx))
+	generation, stream = connection.StartTLSStream()
+	require.Equal(t, uint64(2), generation)
+	require.Zero(t, device.opened.Load())
+	require.Zero(t, device.closed.Load())
+
+	device.reads <- persistentRead{frame: []byte{apf.APF_DISCONNECT, 0, 0, 0, 11}}
+
+	require.ErrorContains(t, (<-stream).Err, "APF disconnected")
+	connection.RetireTLSChannel()
+	require.NoError(t, connection.OpenTLSChannel(ctx))
+	generation, _ = connection.StartTLSStream()
+	require.Equal(t, uint64(3), generation)
+	require.Equal(t, int32(1), device.opened.Load())
+	require.Equal(t, int32(1), device.closed.Load())
+}
+
+func TestPersistentTransportAMT16PortSwitchWithoutTLSAdvertisement(t *testing.T) {
+	device := &persistentDevice{reads: make(chan persistentRead, 16)}
+	connection := &LMEConnection{
+		Command:      pthi.Command{Heci: device},
+		forwardPorts: map[uint32]bool{defaultLMEPort: true, 623: true},
+	}
+	connection.SetPort(16993)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	require.NoError(t, connection.OpenTLSChannel(ctx))
+	generation, stream := connection.StartTLSStream()
+	require.NotZero(t, generation)
+	require.NotNil(t, stream)
+	require.Zero(t, device.opened.Load())
+	require.Zero(t, device.closed.Load())
+}
+
+func TestPersistentTransportExplicitTLSForwardCancellationBlocksOpen(t *testing.T) {
+	device := &persistentDevice{reads: make(chan persistentRead, 16)}
+	connection := &LMEConnection{
+		Command:      pthi.Command{Heci: device},
+		forwardPorts: map[uint32]bool{defaultLMEPort: true, 16993: false},
+	}
+	connection.SetPort(16993)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	require.ErrorIs(t, connection.OpenTLSChannel(ctx), context.DeadlineExceeded)
+	transport := connection.persistentTransport()
+	transport.mu.Lock()
+	nextChannel, channelCount := transport.next, len(transport.channels)
+	transport.mu.Unlock()
+	require.Zero(t, nextChannel-lmeLegacyChannelSpace)
+	require.Zero(t, channelCount)
+	transport.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeForwardRequest, Port: 16993})
+
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	require.NoError(t, connection.OpenTLSChannel(ctx))
+}
+
+func TestPersistentTransportWaitsForNewTargetForward(t *testing.T) {
+	peer := newTransportPeer(t)
+	connection := &LMEConnection{persistent: peer.transport}
+	version := connection.ForwardVersion(defaultLMEPort)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, connection.WaitForForward(ctx, defaultLMEPort, version), context.Canceled)
+	peer.transport.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeForwardRequest, Port: 16993})
+	require.ErrorIs(t, connection.WaitForForward(ctx, defaultLMEPort, version), context.Canceled)
+	peer.transport.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeForwardRequest, Port: defaultLMEPort})
+	require.NoError(t, connection.WaitForForward(context.Background(), defaultLMEPort, version))
 }

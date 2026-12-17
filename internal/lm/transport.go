@@ -46,7 +46,6 @@ type lmeTransport struct {
 	cancel       context.CancelFunc
 	err          error
 	next         uint32
-	generation   uint64
 	current      *lmeChannel
 	window       uint32
 	maxMessage   uint32
@@ -241,7 +240,8 @@ func (t *lmeTransport) reserve(ctx context.Context, port uint32) (*lmeChannel, e
 			return nil, err
 		}
 
-		if t.ports[port] && len(t.channels) < lmeChannelLimit {
+		ready, known := t.ports[port]
+		if (!known || ready) && len(t.channels) < lmeChannelLimit {
 			if t.next == ^uint32(0) {
 				t.mu.Unlock()
 
@@ -249,8 +249,7 @@ func (t *lmeTransport) reserve(ctx context.Context, port uint32) (*lmeChannel, e
 			}
 
 			t.next++
-			t.generation++
-			entry := &lmeChannel{number: t.next, generation: t.generation}
+			entry := &lmeChannel{number: t.next}
 			entry.forwardEpoch = t.forwardEpoch[port]
 			entry.closeEpoch = t.closeEpoch
 			entry.channel = apf.NewChannel(entry.number, t.window, t.send)
@@ -271,10 +270,18 @@ func (t *lmeTransport) reserve(ctx context.Context, port uint32) (*lmeChannel, e
 	}
 }
 
-func (t *lmeTransport) open(ctx context.Context, port uint32) error {
+func (t *lmeTransport) open(ctx context.Context, port uint32, generation uint64) error {
 	for attempt := 0; attempt < lmeOpenAttempts; attempt++ {
 		entry, err := t.reserve(ctx, port)
 		if err != nil {
+			t.mu.Lock()
+			full := len(t.channels) >= lmeChannelLimit
+			t.mu.Unlock()
+
+			if full && errors.Is(err, context.DeadlineExceeded) {
+				t.failure(err)
+			}
+
 			return err
 		}
 
@@ -286,6 +293,7 @@ func (t *lmeTransport) open(ctx context.Context, port uint32) error {
 		err = entry.channel.WaitOpen(ctx)
 		if err == nil {
 			t.mu.Lock()
+			entry.generation = generation
 			t.current = entry
 			t.mu.Unlock()
 

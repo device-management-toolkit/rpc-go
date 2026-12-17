@@ -159,16 +159,27 @@ func (lme *LMEConnection) observeAPF(direction string, frame []byte) {
 	defer diagnostics.mu.Unlock()
 
 	now := time.Now()
+
+	diagnostics.countLocked(direction + "_frames")
+	lme.observeAPFState(direction, fields, now)
+
+	openResult := fields[lmePerfField] == "channel_open_result"
+	if !log.IsLevelEnabled(log.DebugLevel) || (!diagnostics.trace && !openResult) {
+		return
+	}
+
 	fields["lme_apf"] = true
 	fields["timestamp"] = now.UTC().Format(time.RFC3339Nano)
 	fields["round"] = diagnostics.round
 	fields["write_attempt"] = direction == "send"
-	diagnostics.countLocked(direction + "_frames")
-	lme.observeAPFState(direction, fields, now)
-	fields["tx_window_observed"] = diagnostics.txWindow
-	fields["rx_credit_observed"] = diagnostics.rxCredit
+
+	if openResult {
+		log.WithFields(fields).Debug("LME channel open result")
+	}
 
 	if diagnostics.trace {
+		fields["tx_window_observed"] = diagnostics.txWindow
+		fields["rx_credit_observed"] = diagnostics.rxCredit
 		log.WithFields(fields).Debug("LME APF metadata")
 	}
 }
@@ -224,7 +235,6 @@ func (lme *LMEConnection) observeAPFState(direction string, fields log.Fields, n
 		}
 
 		fields[lmePerfField] = "channel_open_result"
-		log.WithFields(fields).Debug("LME channel open result")
 	case apf.APF_CHANNEL_WINDOW_ADJUST:
 		diagnostics.txWindow += uint64(increment)
 	case apf.APF_CHANNEL_CLOSE:

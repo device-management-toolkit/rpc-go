@@ -779,8 +779,8 @@ func (e *Executor) resetHandshake() *sync.WaitGroup {
 // APF_CHANNEL_DATA chunks after one arrives, before returning to wait for the
 // next RPS message. Long enough to coalesce TLS handshake fragments, short
 // enough not to add noticeable latency to each round-trip.
-const (
-	lmeTunnelIdleWindow = 200 * time.Millisecond
+var (
+	lmeTunnelIdleWindow = time.Duration(envInt("RPC_LME_IDLE_MS", 200)) * time.Millisecond
 
 	// lmeTunnelCloseWait is how long the LME tunnel receive loop keeps waiting,
 	// after AMT's response data has stopped arriving, specifically for the trailing
@@ -792,7 +792,7 @@ const (
 	// its own multi-second timeout before re-handshaking. AMT emits the close
 	// within a few hundred ms of the response, so this returns early in practice;
 	// the cap only applies on the rare round where AMT keeps the channel open.
-	lmeTunnelCloseWait = 1500 * time.Millisecond
+	lmeTunnelCloseWait = time.Duration(envInt("RPC_LME_CLOSE_WAIT_MS", 1500)) * time.Millisecond
 )
 
 // lmeTunnelFirstByteTimeout bounds how long the LME tunnel receive loop waits
@@ -1210,7 +1210,7 @@ func (e *Executor) handlePortSwitch(jsonData string) error {
 			e.peerClosed = false
 		}
 
-		if err := waitWithSignal(time.Duration(delaySeconds) * time.Second); err != nil {
+		if err := e.waitLMEPortSwitch(psPayload.Port, time.Duration(delaySeconds)*time.Second); err != nil {
 			return err
 		}
 

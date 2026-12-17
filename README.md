@@ -31,6 +31,26 @@ The `main` branch publishes **stable v3** releases, introducing the new restful 
 
 ## Build
 
+### LME TLS Relay
+
+When LMS is unavailable, the legacy WebSocket RPS relay uses HECI/APF. RPS messages with `tlsSessionId` select immediate LME streaming; older RPS messages retain buffered responses. A single APF reader serves successive TLS sessions, and a channel reset does not close HECI. LMS behavior is unchanged.
+
+Set these environment variables before starting RPC:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RPC_LME_STREAMING` | enabled when RPS supplies `tlsSessionId` | Set `0` to keep the legacy LME path. |
+| `RPC_LME_RX_WINDOW` | `4096` bytes | Initial streaming receive window; valid range `4096`-`65536`. Larger windows require firmware validation. |
+| `RPC_LME_EVENT_WAIT` | disabled | Set `1` to allow a new target-port forward advertisement to end an LME port-switch wait early. Experimental; otherwise the RPS-requested delay is preserved. |
+| `RPC_LME_IDLE_MS` | `200` | Legacy response coalescing idle window. |
+| `RPC_LME_CLOSE_WAIT_MS` | `1500` | Legacy trailing channel-close wait. |
+| `RPC_LME_FIRST_BYTE_MS` | `3000` | Legacy first-byte wait; does not apply to streaming quiet rounds. |
+| `RPC_LME_APF_TRACE` | disabled | Set `1` for APF metadata at debug level. No payloads are added by these records; existing upstream logs may still contain sensitive data. |
+
+Streaming enforces peer transmit credit and MEI message limits, queues received bytes without dropping them, and batches receive credit after consumer acceptance. A session-wide inactivity watchdog remains active; RPS determines encrypted response completeness. Defaults must not be changed based on unit tests alone: activation/reconfiguration, TLS rollover, older-RPS, Windows, LMS, and live Console CIRA validation remain release gates.
+
+For this local review stack, the module replacement points at the sibling `../go-wsman-messages_lme` checkout, APF commit `839524a`. Replace it with a published module version before upstream merge.
+
 ### Windows
 
 #### As executable:

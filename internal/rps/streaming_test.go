@@ -275,6 +275,84 @@ func TestLMEExecutorStreamsWhileRPSIsQuiet(t *testing.T) {
 	require.Zero(t, local.listenCalls)
 }
 
+type lmeForwardTestLM struct {
+	lmeStreamTestLM
+	forward chan struct{}
+	called  chan struct{}
+}
+
+func (m *lmeForwardTestLM) ForwardVersion(uint32) uint64 { return 1 }
+
+func (m *lmeForwardTestLM) WaitForForward(ctx context.Context, _ uint32, _ uint64) error {
+	m.called <- struct{}{}
+
+	select {
+	case <-m.forward:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestLMEPortSwitchEventWaitIsOptInAndBounded(t *testing.T) {
+	local := &lmeForwardTestLM{forward: make(chan struct{}), called: make(chan struct{}, 1)}
+	executor := Executor{localManagement: local, isLME: true, lmePersistent: true}
+
+	t.Setenv("RPC_LME_EVENT_WAIT", "0")
+	require.NoError(t, executor.waitLMEPortSwitch("16993", 0))
+	require.Empty(t, local.called)
+	t.Setenv("RPC_LME_EVENT_WAIT", "1")
+
+	finished := make(chan error, 1)
+	go func() { finished <- executor.waitLMEPortSwitch("16993", time.Second) }()
+
+	select {
+	case <-local.called:
+	case <-time.After(time.Second):
+		t.Fatal("did not wait for a new forward registration")
+	}
+
+	close(local.forward)
+	require.NoError(t, <-finished)
+
+	local.forward = make(chan struct{})
+
+	require.NoError(t, executor.waitLMEPortSwitch("16993", 0))
+	require.Error(t, executor.waitLMEPortSwitch("invalid", 0))
+}
+
+func TestLMEInactivityWatchdogIsSessionScoped(t *testing.T) {
+	conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+
+	local := &lmeStreamTestLM{}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, lmePersistent: true, tlsSessionID: "inactive", streamGeneration: 1}
+	executor.touchLMEWatchdog()
+	executor.lmeWatchdog.Reset(0)
+
+	select {
+	case <-executor.lmeWatchdogChannel():
+		executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 1, Err: context.DeadlineExceeded})
+	case <-time.After(time.Second):
+		t.Fatal("watchdog did not expire")
+	}
+
+	var reset Message
+	require.NoError(t, conn.ReadJSON(&reset))
+	require.Equal(t, "inactive", reset.TLSSessionID)
+	require.False(t, reset.StreamClosed)
+	require.Nil(t, executor.lmeWatchdogChannel())
+	require.Zero(t, local.closed)
+}
+
 func (m *streamTestLM) Initialize() error { return nil }
 func (m *streamTestLM) Connect() error {
 	m.connected++

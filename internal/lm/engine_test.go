@@ -72,6 +72,10 @@ func TestLMEDiagnosticsRoundSummary(t *testing.T) {
 		return
 	}
 
+	assert.Equal(t, "channel_open_result", entries[0].Data["lme_perf"])
+	assert.Contains(t, entries[0].Data, "timestamp")
+	assert.Equal(t, uint32(2), entries[0].Data["recipient_channel"])
+
 	round := entries[2].Data
 	assert.Equal(t, "closeWait", round["exit_reason"])
 	assert.Equal(t, uint64(5), round["response_bytes"])
@@ -103,6 +107,9 @@ func TestLMEDiagnosticsTraceGate(t *testing.T) {
 			connection := NewLMEConnection(nil, nil, nil)
 			connection.observeAPF("receive", apf.BuildChannelDataBytes(2, []byte("secret")))
 
+			assert.Equal(t, uint64(1), connection.diagnostics.counts["receive_frames"])
+			assert.Equal(t, uint64(6), connection.diagnostics.responseBytes)
+
 			entries := diagnosticEntries(hook, "lme_apf")
 			if flag != "1" {
 				assert.Empty(t, entries)
@@ -120,6 +127,27 @@ func TestLMEDiagnosticsTraceGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLMEDiagnosticsCountersWithoutDebugLogging(t *testing.T) {
+	hook := diagnosticsLogHook(t)
+
+	log.SetLevel(log.InfoLevel)
+
+	connection := &LMEConnection{}
+	connection.diagnostics.trace = true
+
+	confirmation := []byte{apf.APF_CHANNEL_OPEN_CONFIRMATION}
+	for _, value := range []uint32{2, 7, 4} {
+		confirmation = binary.BigEndian.AppendUint32(confirmation, value)
+	}
+
+	connection.observeAPF("receive", confirmation)
+	connection.observeAPF("receive", apf.BuildChannelDataBytes(2, []byte("reply")))
+	assert.Empty(t, hook.AllEntries())
+	assert.Equal(t, uint64(2), connection.diagnostics.counts["receive_frames"])
+	assert.Equal(t, uint64(1), connection.diagnostics.counts["channel_confirmations"])
+	assert.Equal(t, uint64(5), connection.diagnostics.responseBytes)
 }
 
 func TestLMEDiagnosticsConcurrent(t *testing.T) {

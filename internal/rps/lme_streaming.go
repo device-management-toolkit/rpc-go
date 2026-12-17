@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/device-management-toolkit/rpc-go/v2/internal/lm"
@@ -234,4 +237,41 @@ func (e *Executor) lmeWatchdogChannel() <-chan time.Time {
 	}
 
 	return nil
+}
+
+type lmeForwardWaiter interface {
+	ForwardVersion(uint32) uint64
+	WaitForForward(context.Context, uint32, uint64) error
+}
+
+func (e *Executor) waitLMEPortSwitch(portText string, delay time.Duration) error {
+	waiter, ok := e.localManagement.(lmeForwardWaiter)
+	if !ok || !e.lmePersistent || os.Getenv("RPC_LME_EVENT_WAIT") != "1" {
+		return waitWithSignal(delay)
+	}
+
+	port, err := strconv.ParseUint(portText, 10, 32)
+	if err != nil {
+		return fmt.Errorf("port switch: invalid port %q: %w", portText, err)
+	}
+
+	started := time.Now()
+
+	interrupt, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ctx, cancel := context.WithTimeout(interrupt, delay)
+	defer cancel()
+
+	err = waiter.WaitForForward(ctx, uint32(port), waiter.ForwardVersion(uint32(port)))
+
+	if interrupt.Err() != nil {
+		return fmt.Errorf("port-switch wait interrupted: %w", interrupt.Err())
+	}
+
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+
+	return waitWithSignal(max(0, delay-time.Since(started)))
 }
