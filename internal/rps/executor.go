@@ -130,6 +130,9 @@ type Executor struct {
 	lmeForwarderStop chan struct{}
 	lmeForwarderDone chan struct{}
 	lmeRoundReason   string
+	lmePersistent    bool
+	lmeWatchdog      *time.Timer
+	lmeStreamChannel uint32
 }
 type ExecutorConfig struct {
 	URL              string
@@ -228,7 +231,14 @@ func (e *Executor) MakeItSo(messageRequest Message) error {
 	rpsDataChannel := e.server.Listen()
 
 	// Deferred before Send, so a failed Send also releases the LMS/LME connection.
-	defer func() { e.localManagement.Close() }()
+	defer func() {
+		if e.isLME {
+			e.stopLMEWatchdog()
+			e.stopLMEForwarder()
+		}
+
+		e.localManagement.Close()
+	}()
 
 	log.Debug("sending activation request to RPS")
 
@@ -253,7 +263,13 @@ func (e *Executor) MakeItSo(messageRequest Message) error {
 				return e.lastError
 			}
 		case event := <-e.stream:
-			e.handleStreamedEvent(event)
+			if e.isLME {
+				e.handleLMEStreamedEvent(event)
+			} else {
+				e.handleStreamedEvent(event)
+			}
+		case <-e.lmeWatchdogChannel():
+			e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: context.DeadlineExceeded})
 		case <-interrupt:
 			e.HandleInterrupt()
 
@@ -357,10 +373,12 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 		}
 	}
 
-	// Streaming is negotiated only for LMS. LME keeps its APF channel and
-	// coalesced response lifecycle, including when RPS advertises streaming.
 	if !e.isLME {
 		if e.selectTLSSession(msg) {
+			return false
+		}
+	} else if e.canSelectLMETLS(msg) {
+		if e.selectLMETLSSession(msg) {
 			return false
 		}
 	} else if len(msg.Payload) >= 6 && msg.Payload[0] == 0x16 && msg.Payload[5] == 0x01 {
@@ -372,7 +390,13 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 
 	// Set up connection and listener based on transport mode
 	if e.isLME {
-		if e.tlsTunnelActive {
+		if e.tlsTunnelActive && (e.lmePersistent || e.tlsSessionID != "") {
+			if err := e.prepareLMEPersistent(); err != nil {
+				e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+
+				return false
+			}
+		} else if e.tlsTunnelActive {
 			if err := e.prepareLMETunnel(); err != nil {
 				e.lastError = err
 
@@ -402,6 +426,17 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 			e.localManagement.Close()
 			e.lmConnected = false
 		}()
+	}
+
+	if e.isLME && e.lmePersistent && e.tlsSessionID != "" {
+		if err := e.localManagement.Send(msg.Payload); err != nil {
+			e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+		} else {
+			e.touchLMEWatchdog()
+			e.lmeRoundReason = "streaming"
+		}
+
+		return false
 	}
 
 	if !e.isLME && e.tlsTunnelActive && e.tlsSessionID != "" {
@@ -1168,6 +1203,12 @@ func (e *Executor) handlePortSwitch(jsonData string) error {
 	if e.isLME {
 		started := time.Now()
 		defer e.observeLMEWait("port_switch", started)
+
+		if e.lmePersistent {
+			e.retireLMEStream()
+			e.setTLSSession("")
+			e.peerClosed = false
+		}
 
 		if err := waitWithSignal(time.Duration(delaySeconds) * time.Second); err != nil {
 			return err

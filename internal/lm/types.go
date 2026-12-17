@@ -9,6 +9,7 @@ package lm
 // a channel so EOF cannot overtake the final bytes read from that socket.
 type StreamEvent struct {
 	Generation uint64
+	Channel    uint32
 	Data       []byte
 	Err        error
 }

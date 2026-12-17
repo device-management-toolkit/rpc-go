@@ -38,6 +38,243 @@ type streamTestLM struct {
 	reply        []byte
 }
 
+type lmeStreamTestLM struct {
+	streamTestLM
+	retired int
+	openErr error
+}
+
+func (m *lmeStreamTestLM) OpenTLSChannel(context.Context) error {
+	m.connected++
+
+	return m.openErr
+}
+
+func (m *lmeStreamTestLM) RetireTLSChannel() { m.retired++ }
+
+func TestLMEStreamingQuietRoundAndGenerationIsolation(t *testing.T) {
+	local := &lmeStreamTestLM{streamTestLM: streamTestLM{events: make(chan lm.StreamEvent)}}
+	executor := Executor{localManagement: local, isLME: true, tlsTunnelActive: true}
+	t.Cleanup(executor.stopLMEWatchdog)
+
+	for _, sessionID := range []string{"first", "first", "replacement"} {
+		request, err := json.Marshal(Message{Method: MethodTLSData, TLSSessionID: sessionID, Payload: base64.StdEncoding.EncodeToString([]byte{0x17, 3, 3, 0, 1, 0})})
+		require.NoError(t, err)
+		require.False(t, executor.HandleDataFromRPS(request))
+	}
+
+	require.Equal(t, 2, local.connected)
+	require.Zero(t, local.listenCalls)
+	require.Zero(t, local.closed)
+	require.Len(t, local.writes, 3)
+	require.Equal(t, uint64(2), executor.streamGeneration)
+	require.NotNil(t, executor.lmeWatchdog)
+	executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 1, Err: io.EOF})
+	executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 1, Data: []byte("obsolete")})
+	require.True(t, executor.lmConnected)
+
+	stale, err := json.Marshal(Message{Method: MethodTLSData, TLSSessionID: "first", Payload: base64.StdEncoding.EncodeToString([]byte("late"))})
+	require.NoError(t, err)
+	require.False(t, executor.HandleDataFromRPS(stale))
+	require.Len(t, local.writes, 3)
+}
+
+func TestLMEStreamingOrderedScopedResetPreservesHECI(t *testing.T) {
+	for _, failure := range []error{io.EOF, net.ErrClosed, context.DeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+			if response != nil {
+				defer response.Body.Close()
+			}
+
+			require.NoError(t, err)
+
+			defer conn.Close()
+
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+
+			local := &lmeStreamTestLM{}
+			executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, tlsTunnelActive: true, lmConnected: true, lmePersistent: true, streamGeneration: 7, tlsSessionID: "session"}
+			executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 7, Channel: 33, Data: []byte("final")})
+			executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 7, Channel: 32, Err: io.EOF})
+			require.True(t, executor.lmConnected)
+			executor.handleLMEStreamedEvent(lm.StreamEvent{Generation: 7, Channel: 33, Err: failure})
+
+			var data, reset Message
+			require.NoError(t, conn.ReadJSON(&data))
+			require.NoError(t, conn.ReadJSON(&reset))
+			require.Equal(t, MethodTLSData, data.Method)
+			require.Equal(t, base64.StdEncoding.EncodeToString([]byte("final")), data.Payload)
+			require.Equal(t, "session", data.TLSSessionID)
+			require.Equal(t, MethodConnectionReset, reset.Method)
+			require.Equal(t, "session", reset.TLSSessionID)
+			require.Equal(t, failure == io.EOF, reset.StreamClosed)
+			require.Zero(t, local.closed)
+			require.Equal(t, 1, local.retired)
+			require.False(t, executor.lmConnected)
+			require.True(t, executor.peerClosed)
+			require.Nil(t, executor.lmeWatchdog)
+		})
+	}
+}
+
+func TestLMEStreamingCapabilityAndKillSwitch(t *testing.T) {
+	local := &lmeStreamTestLM{}
+	executor := Executor{localManagement: local, isLME: true, tlsTunnelActive: true}
+	request := ProcessedMessage{Method: MethodTLSData, TLSSessionID: "supported"}
+	require.True(t, executor.canSelectLMETLS(request))
+	t.Setenv("RPC_LME_STREAMING", "0")
+	require.False(t, executor.canSelectLMETLS(request))
+	t.Setenv("RPC_LME_STREAMING", "1")
+
+	request.TLSSessionID = ""
+	require.False(t, executor.canSelectLMETLS(request))
+	request.TLSSessionID = "supported"
+	executor.tlsTunnelActive = false
+	require.False(t, executor.canSelectLMETLS(request))
+}
+
+func TestLMEStreamingWriteFailureIsSessionScoped(t *testing.T) {
+	conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+
+	local := &lmeStreamTestLM{streamTestLM: streamTestLM{events: make(chan lm.StreamEvent), sendErr: net.ErrClosed}}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, tlsTunnelActive: true}
+	request, err := json.Marshal(Message{Method: MethodTLSData, TLSSessionID: "failed", Payload: base64.StdEncoding.EncodeToString([]byte("write"))})
+	require.NoError(t, err)
+	require.False(t, executor.HandleDataFromRPS(request))
+
+	var reset Message
+	require.NoError(t, conn.ReadJSON(&reset))
+	require.Equal(t, MethodConnectionReset, reset.Method)
+	require.Equal(t, "failed", reset.TLSSessionID)
+	require.False(t, reset.StreamClosed)
+	require.Zero(t, local.closed)
+	require.False(t, executor.lmConnected)
+}
+
+func TestLMEStreamingPortSwitchRetiresSessionWithoutHECIClose(t *testing.T) {
+	conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	local := &lmeStreamTestLM{}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, tlsTunnelActive: true, lmConnected: true, lmePersistent: true, tlsSessionID: "retire-on-switch", streamGeneration: 4}
+	require.NoError(t, executor.handlePortSwitch(`{"port":"16993","delay":0}`))
+	require.Zero(t, local.closed)
+	require.Equal(t, 1, local.retired)
+	require.Empty(t, executor.tlsSessionID)
+	require.Zero(t, executor.streamGeneration)
+	require.True(t, executor.selectLMETLSSession(ProcessedMessage{Method: MethodTLSData, TLSSessionID: "retire-on-switch"}))
+}
+
+func TestLMEStreamingCanFallBackToBufferedSession(t *testing.T) {
+	conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+
+	events := make(chan lm.StreamEvent, 2)
+	events <- lm.StreamEvent{Generation: 2, Data: []byte("buffered")}
+
+	events <- lm.StreamEvent{Generation: 2, Err: io.EOF}
+
+	local := &lmeStreamTestLM{streamTestLM: streamTestLM{generation: 1, events: events}}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, data: make(chan []byte), errors: make(chan error), isLME: true, tlsTunnelActive: true, lmePersistent: true, tlsSessionID: "streamed"}
+	t.Cleanup(executor.stopLMEForwarder)
+
+	request, err := json.Marshal(Message{Method: MethodTLSData, Payload: base64.StdEncoding.EncodeToString([]byte{0x16, 3, 3, 0, 1, 1})})
+	require.NoError(t, err)
+	require.False(t, executor.HandleDataFromRPS(request))
+
+	var data Message
+	require.NoError(t, conn.ReadJSON(&data))
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("buffered")), data.Payload)
+	require.Empty(t, data.TLSSessionID)
+	require.Zero(t, local.listenCalls)
+	require.Zero(t, local.closed)
+}
+
+func TestLMEExecutorStreamsWhileRPSIsQuiet(t *testing.T) {
+	observed := make(chan []Message, 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ws, err := upgrader.Upgrade(writer, request, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+
+		ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+		var activation Message
+		if ws.ReadJSON(&activation) != nil {
+			return
+		}
+
+		if ws.WriteJSON(Message{Method: MethodTLSData, TLSSessionID: "quiet-rps", Payload: base64.StdEncoding.EncodeToString([]byte("request"))}) != nil {
+			return
+		}
+
+		messages := make([]Message, 2)
+		for index := range messages {
+			if ws.ReadJSON(&messages[index]) != nil {
+				return
+			}
+		}
+
+		observed <- messages
+
+		ws.WriteJSON(Message{Method: "success", Message: "configured"})
+	}))
+	defer server.Close()
+
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	events := make(chan lm.StreamEvent, 2)
+	events <- lm.StreamEvent{Generation: 1, Channel: 33, Data: []byte("response")}
+
+	events <- lm.StreamEvent{Generation: 1, Channel: 33, Err: io.EOF}
+
+	local := &lmeStreamTestLM{streamTestLM: streamTestLM{events: events}}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, tlsTunnelActive: true}
+	require.NoError(t, executor.MakeItSo(Message{Method: "activation"}))
+
+	messages := <-observed
+	require.Equal(t, MethodTLSData, messages[0].Method)
+	require.Equal(t, "quiet-rps", messages[0].TLSSessionID)
+	require.Equal(t, MethodConnectionReset, messages[1].Method)
+	require.True(t, messages[1].StreamClosed)
+	require.Equal(t, 1, local.closed)
+	require.Zero(t, local.listenCalls)
+}
+
 func (m *streamTestLM) Initialize() error { return nil }
 func (m *streamTestLM) Connect() error {
 	m.connected++

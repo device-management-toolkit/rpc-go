@@ -42,10 +42,14 @@ type LMEConnection struct {
 	// stopListen retires the persistent tunnel Listen goroutine when a new TLS
 	// session (ClientHello) supersedes the current one, so two Receive loops
 	// never race on the same HECI handle. Recreated by EnableTunnel per session.
-	stopListen  chan struct{}
-	stopClosed  bool
-	stopMu      sync.Mutex
-	diagnostics lmeDiagnostics
+	stopListen       chan struct{}
+	stopClosed       bool
+	stopMu           sync.Mutex
+	diagnostics      lmeDiagnostics
+	persistentMu     sync.Mutex
+	persistent       *lmeTransport
+	forwardPorts     map[uint32]bool
+	streamGeneration uint64
 }
 
 // SetPort changes the AMT-side port used for subsequent CHANNEL_OPENs.
@@ -139,7 +143,7 @@ type apfInitHandler struct {
 }
 
 func (h *apfInitHandler) OnGlobalRequest(req apf.GlobalRequest) bool {
-	if req.RequestType != "tcpip-forward" {
+	if req.RequestType != lmeForwardRequest {
 		return false
 	}
 
@@ -243,6 +247,8 @@ func (lme *LMEConnection) runAPFHandshake() error {
 	defer lme.ObserveWait("apf_handshake", started)
 
 	handler := &apfInitHandler{}
+	defer func() { lme.forwardPorts = handler.seenPorts }()
+
 	processor := apf.NewProcessor(handler)
 
 	var pv bytes.Buffer
@@ -415,6 +421,10 @@ func logLMEError(err error) {
 
 // Send writes data to LMS TCP Socket
 func (lme *LMEConnection) Send(data []byte) error {
+	if transport := lme.persistentTransport(); transport != nil {
+		return transport.sendData(data)
+	}
+
 	log.Debugf("sending message to LME, LME payload bytes=%d", len(data))
 
 	// Use the proper APF serialization function instead of manual binary.Write
@@ -539,6 +549,14 @@ func closeTargetsOurChannel(msg []byte, session *apf.Session) bool {
 // Close closes the LME connection
 func (lme *LMEConnection) Close() error {
 	log.Debug("closing connection to lme")
+	lme.persistentMu.Lock()
+	defer lme.persistentMu.Unlock()
+
+	if lme.persistent != nil {
+		lme.persistent.shutdown()
+		<-lme.persistent.done
+	}
+
 	lme.logSummary()
 	lme.Command.Close()
 
