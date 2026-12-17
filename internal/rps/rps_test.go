@@ -1063,7 +1063,7 @@ func TestExitCodeForFailure(t *testing.T) {
 		"CIRAProxy":       utils.CIRAConfigurationFailed,
 		"CIRAConnection":  utils.CIRAConfigurationFailed,
 		"Features":        utils.AMTFeaturesConfigurationFailed,
-		"Unconfiguration": utils.DeleteConfigsFailed,
+		"Unconfiguration": utils.GenericFailure, // only a warning: RPS never ends a flow on it
 		"Deactivation":    utils.DeactivationFailed,
 		"TimeSync":        utils.ActivationFailed, // activation run: the clock step of activation failed
 		"Maintenance":     utils.GenericFailure,
@@ -1278,6 +1278,54 @@ func TestProcessMessageErrorPrintsEachFactOnce(t *testing.T) {
 		"Provisioning certificate is not valid for this device")
 }
 
+// A flow-ending error with other failed components: the ending component's line is printed once
+// and every other failed component gets its own line.
+func TestProcessMessageErrorWithOtherFailedComponents(t *testing.T) {
+	status401 := 401
+	status := StatusMessage{
+		Status: "Failed to SET_HIGH_ACCURACY_TIME_SYNCH",
+		Error: &ProvisioningError{
+			Code:       "WSMAN_AUTH_FAILED",
+			Component:  "CIRAConnection",
+			Step:       "ADD_TRUSTED_ROOT_CERTIFICATE",
+			Reason:     "AMT rejected the digest credentials (HTTP 401)",
+			HttpStatus: &status401,
+		},
+		Components: &ComponentResults{
+			Activation: &ComponentResult{Result: ComponentResultSuccess, Mode: "CCM", Details: "Client control mode"},
+			WirelessNetwork: &ComponentResult{
+				Result:     ComponentResultFailure,
+				Details:    "Failed to put Max Retransmissions to ethernet port settings",
+				Code:       "WSMAN_AUTH_FAILED",
+				Step:       "PUT_MAX_RETRAN_SETTING",
+				Reason:     "AMT rejected the digest credentials (HTTP 401)",
+				HttpStatus: &status401,
+			},
+			CIRAConnection: &ComponentResult{
+				Result:     ComponentResultFailure,
+				Details:    "Failed to add trusted root certificate",
+				Code:       "WSMAN_AUTH_FAILED",
+				Step:       "ADD_TRUSTED_ROOT_CERTIFICATE",
+				Reason:     "AMT rejected the digest credentials (HTTP 401)",
+				HttpStatus: &status401,
+			},
+		},
+	}
+	server := NewAMTActivationServer(testFlags)
+	server.Connect(true)
+
+	out := captureLogOutput(func() { server.ProcessMessage(errorMessage(t, status)) })
+
+	assert.Equal(t, 1, strings.Count(out, "Provisioning failed [CIRAConnection/ADD_TRUSTED_ROOT_CERTIFICATE]"))
+	assert.Equal(t, 1, strings.Count(out, "Provisioning failed [WirelessNetwork/PUT_MAX_RETRAN_SETTING]"))
+	assert.Equal(t, 2, strings.Count(out, "Provisioning failed ["))
+
+	// The component that ended the flow decides the exit code.
+	customErr, ok := server.LastError.(utils.CustomError)
+	assert.True(t, ok)
+	assert.Equal(t, utils.CIRAConfigurationFailed.Code, customErr.Code)
+}
+
 // The message below is the JSON RPS serializes for a successful activation in which a Wi-Fi
 // profile and the AMT features step failed. It checks the whole client side of the contract:
 // decoding, the displayed diagnostics and the exit code.
@@ -1327,7 +1375,9 @@ func TestProcessMessageSuccessWarnsOnUnconfigurationFailure(t *testing.T) {
 	status := `{"Status":"Admin control mode.","Components":{` +
 		`"Activation":{"Result":"Success","Mode":"ACM","Details":"Device activated in admin control mode"},` +
 		`"Unconfiguration":{"Result":"Failure","Details":"Failed to enumerate HTTP Proxy Access Point",` +
-		`"Code":"WSMAN_BAD_REQUEST","Step":"ENUMERATE_HTTP_PROXY_ACCESS_POINT"}}}`
+		`"Code":"WSMAN_BAD_REQUEST","Step":"ENUMERATE_HTTP_PROXY_ACCESS_POINT",` +
+		`"Reason":"AMT rejected the request (HTTP 400)","HttpStatus":400,` +
+		`"WsmanCall":"IPS_HTTPProxyAccessPoint.Enumerate"}}}`
 
 	activation, err := json.Marshal(Message{Method: "success", Message: status})
 	assert.NoError(t, err)
@@ -1340,6 +1390,9 @@ func TestProcessMessageSuccessWarnsOnUnconfigurationFailure(t *testing.T) {
 	assert.Contains(t, out, "Activation:      Device activated in admin control mode [ACM]")
 	assert.Contains(t, out, "level=warning")
 	assert.Contains(t, out, "Unconfiguration: Failed to enumerate HTTP Proxy Access Point [WSMAN_BAD_REQUEST]")
+	// One warning line names the step and the WSMAN call.
+	assert.Contains(t, out, "Unconfiguration failed [Unconfiguration/ENUMERATE_HTTP_PROXY_ACCESS_POINT] "+
+		"WSMAN_BAD_REQUEST: AMT rejected the request (HTTP 400) (IPS_HTTPProxyAccessPoint.Enumerate; HTTP 400)")
 	assert.NotContains(t, out, "level=error")
 	assert.NotContains(t, out, "Provisioning failed")
 	assert.Nil(t, server.LastError)
