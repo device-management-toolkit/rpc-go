@@ -1,3 +1,10 @@
+## [3.1.3](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.2...v3.1.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **local:** treat an aborted LMS connection as LMS up and warn on HECI fallback ([#1769](https://github.com/device-management-toolkit/rpc-go/issues/1769)) ([5494441](https://github.com/device-management-toolkit/rpc-go/commit/5494441fa3aaed74fa26426fae22623d09aa472f))
+
 ## [3.1.2](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.1...v3.1.2) (2026-12-16)
 
 
