@@ -138,6 +138,9 @@ type ExecutorConfig struct {
 	ControlMode      int
 	SkipCertCheck    bool
 	TLSTunnel        bool
+	// Command and SubCommand name the flow being run; they pick the exit code of a failure.
+	Command    string
+	SubCommand string
 }
 
 // newLMEConnection creates the LME connection NewExecutor falls back to when
@@ -162,6 +165,9 @@ func NewExecutor(config ExecutorConfig) (Executor, error) {
 		waitGroup:       &sync.WaitGroup{},
 		tlsTunnelActive: config.LocalTlsEnforced,
 	}
+
+	client.server.Command = config.Command
+	client.server.SubCommand = config.SubCommand
 
 	// TEST CONNECTION TO SEE IF LMS EXISTS
 	err := client.localManagement.Connect()
