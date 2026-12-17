@@ -129,6 +129,7 @@ type Executor struct {
 	// blocked forever on a stream channel that never closes.
 	lmeForwarderStop chan struct{}
 	lmeForwarderDone chan struct{}
+	lmeRoundReason   string
 }
 type ExecutorConfig struct {
 	URL              string
@@ -179,6 +180,12 @@ func NewExecutor(config ExecutorConfig) (Executor, error) {
 		client.localManagement = lme
 
 		client.isLME = true
+
+		log.WithFields(log.Fields{
+			"lme_perf": "platform", "local_tls_enforced": config.LocalTlsEnforced,
+			"first_channel_port": port, "tls_tunnel_requested": config.TLSTunnel,
+		}).Debug("LME transport selection")
+
 		if err := client.localManagement.Initialize(); err != nil {
 			// Initialize can fail after it opened the MEI device, so close it here too.
 			client.localManagement.Close()
@@ -340,6 +347,16 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 		return false
 	}
 
+	if e.isLME {
+		if connection, ok := e.localManagement.(*lm.LMEConnection); ok {
+			connection.BeginRound(len(msg.Payload), len(msg.Payload) >= 6 && msg.Payload[0] == 0x16 && msg.Payload[5] == 0x01)
+
+			e.lmeRoundReason = "error"
+
+			defer func() { connection.FinishRound(e.lmeRoundReason) }()
+		}
+	}
+
 	// Streaming is negotiated only for LMS. LME keeps its APF channel and
 	// coalesced response lifecycle, including when RPS advertises streaming.
 	if !e.isLME {
@@ -454,7 +471,15 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 	for {
 		select {
 		case dataFromLM := <-e.data:
+			if e.isLME {
+				e.lmeRoundReason = "response"
+			}
+
 			if len(dataFromLM) == 0 {
+				if e.isLME {
+					e.lmeRoundReason = "channelClose"
+				}
+
 				if e.tlsTunnelActive {
 					log.Warn("Empty response from LMS - sending connection_reset")
 
@@ -535,6 +560,10 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 				case lmsErrorQuietRound:
 					log.Trace("No LMS data before read timeout for this round-trip; continuing without failing activation")
 
+					if e.isLME {
+						e.lmeRoundReason = "firstByte"
+					}
+
 					return false
 				case lmsErrorFatal:
 					// Genuine LMS/LME error — fall through to the fatal handling below.
@@ -560,6 +589,10 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 				return true
 			}
 		case <-firstByteC:
+			if e.isLME {
+				e.lmeRoundReason = "firstByte"
+			}
+
 			// No first response byte from AMT within the first-byte window for
 			// this LME TLS-tunnel round. AMT's real responses arrive well inside
 			// this window, so silence here means this is an idle handshake round
@@ -571,6 +604,10 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 
 			return false
 		case <-listenDoneC:
+			if e.isLME {
+				e.lmeRoundReason = "listenDone"
+			}
+
 			// The persistent tunnel listener exited: AMT closed the APF channel
 			// (and thus this TLS session). When the close carries RecipientChannel
 			// 0 the APF layer can't match it to our channel, so no stream-close
@@ -582,6 +619,8 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 				e.HandleDataFromLM(final)
 			}
 
+			e.lmeRoundReason = "listenDone"
+
 			log.Debug("LME tunnel: listener exited (AMT closed channel); asking RPS to re-handshake")
 
 			e.lmConnected = false
@@ -591,6 +630,10 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 
 			return false
 		case <-timeoutCtx.Done():
+			if e.isLME {
+				e.lmeRoundReason = "responseTimeout"
+			}
+
 			// Timeout waiting for response from AMT/LME
 			// This indicates AMT is not responding - treat as an error
 			log.Error("Timeout waiting for LME response - AMT not responding")
@@ -606,6 +649,9 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 // AMT's CHANNEL_OPEN_CONFIRMATION before sending request data. AMT closes the
 // channel after each response, so each request needs its own channel/Listen.
 func (e *Executor) prepareLME() error {
+	started := time.Now()
+	defer e.observeLMEWait("prepare_plain", started)
+
 	log.Debug("LME: Opening new APF channel for this request")
 
 	var lastErr error
@@ -649,7 +695,11 @@ func (e *Executor) prepareLME() error {
 				lastErr = errFromLMS
 
 				log.Debugf("APF channel open rejected (%v); retrying", errFromLMS)
+
+				retryStarted := time.Now()
+
 				time.Sleep(lmeChannelOpenRetryDelay)
+				e.observeLMEWait("open_retry_sleep", retryStarted)
 
 				continue
 			}
@@ -761,6 +811,9 @@ const lmeTunnelOpenAttempts = 3
 // once to closeWait - specifically to catch AMT's trailing APF_CHANNEL_CLOSE -
 // before returning; pass closeWait == 0 to return on the first idle timeout.
 func (e *Executor) drainLMEChunks(initial []byte, idle, closeWait time.Duration) (coalesced []byte, sawSentinel bool) {
+	started := time.Now()
+	defer e.observeLMEWait("coalesce", started)
+
 	coalesced = initial
 	window := idle
 	timer := time.NewTimer(window)
@@ -775,6 +828,8 @@ func (e *Executor) drainLMEChunks(initial []byte, idle, closeWait time.Duration)
 			}
 
 			if len(more) == 0 {
+				e.lmeRoundReason = "channelClose"
+
 				// Forwarder sentinel: AMT closed the APF channel.
 				return coalesced, true
 			}
@@ -784,6 +839,11 @@ func (e *Executor) drainLMEChunks(initial []byte, idle, closeWait time.Duration)
 			timer.Reset(window)
 		case <-timer.C:
 			if closeWait == 0 || window == closeWait {
+				e.lmeRoundReason = "idle"
+				if closeWait != 0 {
+					e.lmeRoundReason = "closeWait"
+				}
+
 				// No close-wait extension requested, or it already elapsed.
 				return coalesced, false
 			}
@@ -872,6 +932,9 @@ func (e *Executor) prepareLMETunnel() error {
 	if e.lmConnected {
 		return nil
 	}
+
+	started := time.Now()
+	defer e.observeLMEWait("prepare_tunnel", started)
 
 	lmec, ok := e.localManagement.(*lm.LMEConnection)
 	if !ok {
@@ -977,6 +1040,9 @@ drain:
 // Receive loop against it on the same HECI handle. No-op when no listener is
 // tracked (first session) or it has already exited.
 func (e *Executor) stopLMEListen(lmec *lm.LMEConnection) {
+	started := time.Now()
+	defer e.observeLMEWait("listener_stop", started)
+
 	e.stopLMEForwarder()
 
 	if e.lmeListenDone == nil {
@@ -1004,6 +1070,9 @@ func (e *Executor) stopLMEForwarder() {
 	if e.lmeForwarderStop == nil || e.lmeForwarderDone == nil {
 		return
 	}
+
+	started := time.Now()
+	defer e.observeLMEWait("forwarder_stop", started)
 
 	close(e.lmeForwarderStop)
 
@@ -1097,6 +1166,9 @@ func (e *Executor) handlePortSwitch(jsonData string) error {
 	// socket that isn't listening (that's why we're on LME in the first
 	// place). Keep the LME handle, honor the delay, flip the port.
 	if e.isLME {
+		started := time.Now()
+		defer e.observeLMEWait("port_switch", started)
+
 		if err := waitWithSignal(time.Duration(delaySeconds) * time.Second); err != nil {
 			return err
 		}
@@ -1211,7 +1283,17 @@ func (e *Executor) HandleDataFromLM(data []byte) {
 		err := e.server.Send(e.payload.CreateMessageResponse(data, method))
 		if err != nil {
 			log.Error(err)
+		} else if e.isLME {
+			if connection, ok := e.localManagement.(*lm.LMEConnection); ok {
+				connection.ObserveForward()
+			}
 		}
+	}
+}
+
+func (e *Executor) observeLMEWait(name string, started time.Time) {
+	if connection, ok := e.localManagement.(*lm.LMEConnection); ok && e.isLME {
+		connection.ObserveWait(name, started)
 	}
 }
 

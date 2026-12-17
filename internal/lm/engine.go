@@ -42,9 +42,10 @@ type LMEConnection struct {
 	// stopListen retires the persistent tunnel Listen goroutine when a new TLS
 	// session (ClientHello) supersedes the current one, so two Receive loops
 	// never race on the same HECI handle. Recreated by EnableTunnel per session.
-	stopListen chan struct{}
-	stopClosed bool
-	stopMu     sync.Mutex
+	stopListen  chan struct{}
+	stopClosed  bool
+	stopMu      sync.Mutex
+	diagnostics lmeDiagnostics
 }
 
 // SetPort changes the AMT-side port used for subsequent CHANNEL_OPENs.
@@ -111,7 +112,7 @@ func (lme *LMEConnection) CloseChannel() {
 
 	log.Debug("LME tunnel: closing superseded APF channel")
 
-	if err := lme.Command.Send(apf.BuildChannelCloseBytes(lme.Session.SenderChannel)); err != nil {
+	if err := lme.sendAPF(apf.BuildChannelCloseBytes(lme.Session.SenderChannel)); err != nil {
 		log.Debugf("LME tunnel: failed to close superseded APF channel: %v", err)
 	}
 
@@ -175,6 +176,7 @@ func NewLMEConnection(data chan []byte, errors chan error, wg *sync.WaitGroup) *
 		Tempdata:    []byte{},
 		WaitGroup:   wg,
 	}
+	lme.enableAPFTrace()
 
 	return lme
 }
@@ -224,6 +226,10 @@ func (lme *LMEConnection) Initialize() error {
 		return err
 	}
 
+	log.WithFields(log.Fields{
+		lmePerfField: "platform", "max_message_length": lme.Command.Heci.GetBufferSize(),
+	}).Debug("LME MEI capabilities")
+
 	return lme.runAPFHandshake()
 }
 
@@ -233,6 +239,9 @@ func (lme *LMEConnection) Initialize() error {
 // keeping it independent of the device open lets the reinit path skip a second
 // MEI open that the HECI layer already performed.
 func (lme *LMEConnection) runAPFHandshake() error {
+	started := time.Now()
+	defer lme.ObserveWait("apf_handshake", started)
+
 	handler := &apfInitHandler{}
 	processor := apf.NewProcessor(handler)
 
@@ -241,7 +250,7 @@ func (lme *LMEConnection) runAPFHandshake() error {
 		return err
 	}
 
-	if err := lme.Command.Send(pv.Bytes()); err != nil {
+	if err := lme.sendAPF(pv.Bytes()); err != nil {
 		logLMEError(err)
 
 		return err
@@ -249,6 +258,8 @@ func (lme *LMEConnection) runAPFHandshake() error {
 
 	for {
 		result, bytesRead, err := lme.Command.Receive()
+		lme.observeHECIError(err)
+
 		if err != nil {
 			if heci.IsReadTimeout(err) {
 				// ME went idle; handshake phase is complete.
@@ -265,9 +276,11 @@ func (lme *LMEConnection) runAPFHandshake() error {
 			return nil
 		}
 
+		lme.observeAPF("receive", result[:bytesRead])
+
 		reply := processor.Process(result[:bytesRead], lme.Session)
 		if reply.Len() > 0 {
-			if err := lme.Command.Send(reply.Bytes()); err != nil {
+			if err := lme.sendAPF(reply.Bytes()); err != nil {
 				logLMEError(err)
 
 				return err
@@ -330,7 +343,7 @@ func (lme *LMEConnection) Connect() error {
 			lme.Session.WaitGroup.Add(1)
 		}
 
-		err := lme.Command.Send(bin_buf.Bytes())
+		err := lme.sendAPF(bin_buf.Bytes())
 		if err != nil {
 			// Undo the Add(1) since we failed to send the channel open
 			if lme.Session.WaitGroup != nil {
@@ -414,7 +427,7 @@ func (lme *LMEConnection) Send(data []byte) error {
 		lme.Session.TXWindow -= sent
 	}
 
-	err := lme.Command.Send(channelDataBytes)
+	err := lme.sendAPF(channelDataBytes)
 	if err != nil {
 		return err
 	}
@@ -449,6 +462,8 @@ func (lme *LMEConnection) Listen() {
 		}
 
 		result, bytesRead, err := lme.Command.Receive()
+		lme.observeHECIError(err)
+
 		if bytesRead == 0 || err != nil {
 			// In tunnel mode a benign read timeout means AMT simply had nothing
 			// to send this round (e.g. right after the client Finished, before
@@ -476,9 +491,11 @@ func (lme *LMEConnection) Listen() {
 		msg := result[:bytesRead]
 		msgType := msg[0]
 
+		lme.observeAPF("receive", msg)
+
 		reply := apf.Process(msg, lme.Session)
 		if reply.Len() > 0 {
-			if err := lme.Command.Send(reply.Bytes()); err != nil {
+			if err := lme.sendAPF(reply.Bytes()); err != nil {
 				log.Trace(err)
 
 				return
@@ -522,6 +539,7 @@ func closeTargetsOurChannel(msg []byte, session *apf.Session) bool {
 // Close closes the LME connection
 func (lme *LMEConnection) Close() error {
 	log.Debug("closing connection to lme")
+	lme.logSummary()
 	lme.Command.Close()
 
 	return nil

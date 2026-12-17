@@ -2,8 +2,7 @@ module github.com/device-management-toolkit/rpc-go/v2
 
 go 1.27.0
 
-// uncomment when developing locally
-// replace github.com/device-management-toolkit/go-wsman-messages/v2 => ../go-wsman-messages
+replace github.com/device-management-toolkit/go-wsman-messages/v2 => ../go-wsman-messages_lme
 
 require (
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect

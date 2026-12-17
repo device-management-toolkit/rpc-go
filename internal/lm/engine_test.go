@@ -5,15 +5,193 @@
 package lm
 
 import (
+	"encoding/binary"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
+	"github.com/device-management-toolkit/rpc-go/v2/pkg/heci"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/pthi"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 )
+
+func diagnosticsLogHook(t *testing.T) *logtest.Hook {
+	t.Helper()
+
+	logger := log.StandardLogger()
+	previousLevel := logger.GetLevel()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	logger.SetLevel(log.DebugLevel)
+	t.Cleanup(func() {
+		logger.SetLevel(previousLevel)
+		logger.ReplaceHooks(previousHooks)
+	})
+
+	return logtest.NewGlobal()
+}
+
+func diagnosticEntries(hook *logtest.Hook, field string) []*log.Entry {
+	var entries []*log.Entry
+
+	for _, entry := range hook.AllEntries() {
+		if _, ok := entry.Data[field]; ok {
+			entries = append(entries, entry)
+		}
+	}
+
+	return entries
+}
+
+func TestLMEDiagnosticsRoundSummary(t *testing.T) {
+	hook := diagnosticsLogHook(t)
+	connection := &LMEConnection{Command: pthi.Command{Heci: &capturingHECIMock{}}}
+	connection.BeginRound(5, true)
+
+	confirmation := []byte{apf.APF_CHANNEL_OPEN_CONFIRMATION}
+	for _, value := range []uint32{2, 7, 4} {
+		confirmation = binary.BigEndian.AppendUint32(confirmation, value)
+	}
+
+	connection.observeAPF("receive", confirmation)
+	assert.NoError(t, connection.sendAPF(apf.BuildChannelDataBytes(7, []byte("secret"))))
+	connection.observeAPF("receive", apf.BuildChannelDataBytes(2, []byte("reply")))
+	connection.ObserveForward()
+	connection.observeHECIError(heci.ErrDeviceReinitialized)
+	connection.ObserveWait("listener_stop", time.Now())
+	connection.FinishRound("closeWait")
+	connection.logSummary()
+
+	entries := diagnosticEntries(hook, "lme_perf")
+	assert.Len(t, entries, 4)
+
+	if len(entries) != 4 {
+		return
+	}
+
+	round := entries[2].Data
+	assert.Equal(t, "closeWait", round["exit_reason"])
+	assert.Equal(t, uint64(5), round["response_bytes"])
+
+	for _, field := range []string{"heci_write_ms", "first_byte_ms", "last_chunk_ms", "forwarded_ms", "duration_ms"} {
+		assert.Contains(t, round, field)
+	}
+
+	counts, ok := entries[3].Data["counts"].(map[string]uint64)
+	assert.True(t, ok)
+
+	for _, name := range []string{"rounds", "client_hellos", "beyond_tx_window", "device_reinitializations", "exit_closeWait", "listener_stop"} {
+		assert.Equal(t, uint64(1), counts[name], name)
+	}
+
+	connection.BeginRound(0, false)
+	assert.True(t, connection.diagnostics.firstByte.IsZero())
+	assert.Zero(t, connection.diagnostics.responseBytes)
+	assert.Equal(t, uint64(2), connection.diagnostics.round)
+}
+
+func TestLMEDiagnosticsTraceGate(t *testing.T) {
+	hook := diagnosticsLogHook(t)
+	for _, flag := range []string{"", "0", "true", "1"} {
+		t.Run("flag="+flag, func(t *testing.T) {
+			t.Setenv("RPC_LME_APF_TRACE", flag)
+			hook.Reset()
+
+			connection := NewLMEConnection(nil, nil, nil)
+			connection.observeAPF("receive", apf.BuildChannelDataBytes(2, []byte("secret")))
+
+			entries := diagnosticEntries(hook, "lme_apf")
+			if flag != "1" {
+				assert.Empty(t, entries)
+
+				return
+			}
+
+			assert.Len(t, entries, 1)
+
+			if len(entries) == 1 {
+				assert.Contains(t, entries[0].Data, "timestamp")
+				assert.Equal(t, uint32(6), entries[0].Data["payload_bytes"])
+				assert.NotContains(t, entries[0].Data, "payload")
+				assert.NotContains(t, entries[0].Data, "data")
+			}
+		})
+	}
+}
+
+func TestLMEDiagnosticsConcurrent(t *testing.T) {
+	connection := &LMEConnection{}
+
+	var workers sync.WaitGroup
+	for range 4 {
+		workers.Go(func() {
+			for range 20 {
+				connection.observeAPF("receive", []byte{apf.APF_KEEPALIVE_REPLY})
+				connection.ObserveWait("concurrent", time.Now())
+			}
+		})
+	}
+
+	workers.Wait()
+	assert.Equal(t, uint64(80), connection.diagnostics.counts["receive_frames"])
+	assert.Equal(t, uint64(80), connection.diagnostics.counts["concurrent"])
+}
+
+func TestAPFTraceControlFrames(t *testing.T) {
+	open := apf.ChannelOpenPort(2, 16993)
+	fields := apfTraceFields("send", open.Bytes())
+	assert.Equal(t, uint32(2), fields["sender_channel"])
+	assert.Equal(t, uint32(4096), fields["initial_window"])
+	assert.Equal(t, uint32(16993), fields["port"])
+
+	for _, request := range []string{"tcpip-forward", "cancel-tcpip-forward"} {
+		frame := []byte{apf.APF_GLOBAL_REQUEST}
+		frame = binary.BigEndian.AppendUint32(frame, uint32(len(request)))
+		frame = append(frame, request...)
+		frame = append(frame, 1)
+		frame = binary.BigEndian.AppendUint32(frame, 0)
+		frame = binary.BigEndian.AppendUint32(frame, 16993)
+		fields := apfTraceFields("receive", frame)
+		assert.Equal(t, request, fields["request"])
+		assert.Equal(t, uint32(16993), fields["port"])
+
+		for length := range frame {
+			assert.NotPanics(t, func() { apfTraceFields("receive", frame[:length]) })
+		}
+	}
+
+	disconnect := binary.BigEndian.AppendUint32([]byte{apf.APF_DISCONNECT}, 11)
+	assert.Equal(t, uint32(11), apfTraceFields("receive", disconnect)["reason_code"])
+}
+
+func TestAPFTraceFields(t *testing.T) {
+	frame := []byte{apf.APF_CHANNEL_OPEN_CONFIRMATION}
+	frame = binary.BigEndian.AppendUint32(frame, 2)
+	frame = binary.BigEndian.AppendUint32(frame, 7)
+	frame = binary.BigEndian.AppendUint32(frame, 4096)
+	fields := apfTraceFields("receive", frame)
+	assert.Equal(t, uint32(2), fields["recipient_channel"])
+	assert.Equal(t, uint32(7), fields["sender_channel"])
+	assert.Equal(t, uint32(4096), fields["initial_window"])
+
+	for length := range frame {
+		assert.NotPanics(t, func() { apfTraceFields("receive", frame[:length]) })
+	}
+
+	frame[0] = apf.APF_CHANNEL_DATA
+	fields = apfTraceFields("send", frame)
+	assert.Equal(t, uint32(7), fields["payload_bytes"])
+	assert.NotContains(t, fields, "payload")
+	assert.NotContains(t, fields, "initial_window")
+
+	frame[0] = apf.APF_CHANNEL_OPEN_FAILURE
+	assert.Equal(t, uint32(7), apfTraceFields("receive", frame)["reason_code"])
+	frame[0] = apf.APF_CHANNEL_WINDOW_ADJUST
+	assert.Equal(t, uint32(7), apfTraceFields("receive", frame)["window_increment"])
+}
 
 type MockHECICommands struct{}
 

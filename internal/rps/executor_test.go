@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/device-management-toolkit/rpc-go/v2/internal/lm"
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/heci"
@@ -20,6 +21,34 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLMECoalesceDiagnosticReasons(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		closeWait time.Duration
+		sentinel  bool
+	}{
+		{name: "idle"},
+		{name: "closeWait", closeWait: time.Nanosecond},
+		{name: "channelClose", sentinel: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			executor := &Executor{data: make(chan []byte, 1), isLME: true}
+			idle := time.Nanosecond
+
+			if scenario.sentinel {
+				executor.data <- nil
+
+				idle = time.Second
+			}
+
+			data, closed := executor.drainLMEChunks([]byte("response"), idle, scenario.closeWait)
+			assert.Equal(t, []byte("response"), data)
+			assert.Equal(t, scenario.sentinel, closed)
+			assert.Equal(t, scenario.name, executor.lmeRoundReason)
+		})
+	}
+}
 
 // TestClassifyLMSError pins the relay's error triage. The regression this guards
 // against: a read timeout with no bytes (lm.ErrLMSReadTimeoutNoData) is a benign
