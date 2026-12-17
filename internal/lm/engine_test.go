@@ -1022,3 +1022,48 @@ func TestPersistentTransportWaitsForNewTargetForward(t *testing.T) {
 	peer.transport.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeForwardRequest, Port: defaultLMEPort})
 	require.NoError(t, connection.WaitForForward(context.Background(), defaultLMEPort, version))
 }
+
+func TestAPFInitHandlerRecordsForwardCancellation(t *testing.T) {
+	h := &apfInitHandler{}
+
+	h.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeForwardRequest, Port: 16993})
+	require.True(t, h.seenPorts[16993])
+
+	h.OnGlobalRequest(apf.GlobalRequest{RequestType: lmeCancelForwardRequest, Port: 16993})
+	require.False(t, h.seenPorts[16993])
+
+	h.OnGlobalRequest(apf.GlobalRequest{RequestType: "other", Port: 623})
+	require.NotContains(t, h.seenPorts, uint32(623))
+}
+
+func TestCloseUnblocksPendingOpen(t *testing.T) {
+	device := &persistentDevice{reads: make(chan persistentRead, 16)}
+	connection := &LMEConnection{
+		Command:      pthi.Command{Heci: device},
+		forwardPorts: map[uint32]bool{defaultLMEPort: true, 16993: false},
+	}
+	connection.SetPort(16993)
+
+	opened := make(chan error, 1)
+	// No deadline: the open waits for a withdrawn port until Close fails the transport.
+	go func() { opened <- connection.OpenTLSChannel(context.Background()) }()
+
+	require.Eventually(t, func() bool { return connection.persistentTransport() != nil }, time.Second, time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() { closed <- connection.Close() }()
+
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked behind a pending open")
+	}
+
+	select {
+	case err := <-opened:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending open was not released by Close")
+	}
+}

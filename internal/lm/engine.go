@@ -51,6 +51,7 @@ type LMEConnection struct {
 	stopClosed       bool
 	stopMu           sync.Mutex
 	persistentMu     sync.Mutex
+	openMu           sync.Mutex
 	persistent       *lmeTransport
 	forwardPorts     map[uint32]bool
 	streamGeneration uint64
@@ -147,7 +148,7 @@ type apfInitHandler struct {
 }
 
 func (h *apfInitHandler) OnGlobalRequest(req apf.GlobalRequest) bool {
-	if req.RequestType != lmeForwardRequest {
+	if req.RequestType != lmeForwardRequest && req.RequestType != lmeCancelForwardRequest {
 		return false
 	}
 
@@ -155,7 +156,8 @@ func (h *apfInitHandler) OnGlobalRequest(req apf.GlobalRequest) bool {
 		h.seenPorts = make(map[uint32]bool, len(apfMgmtPorts)+len(apfRedirPorts))
 	}
 
-	h.seenPorts[req.Port] = true
+	// A cancellation withdraws the port; record it as unavailable.
+	h.seenPorts[req.Port] = req.RequestType == lmeForwardRequest
 
 	return false
 }
@@ -577,7 +579,30 @@ func (lme *LMEConnection) persistentTransport() *lmeTransport {
 	return lme.persistent
 }
 
+// OpenTLSChannel opens one LME TLS channel. Opens are serialized by openMu, but
+// persistentMu is held only while preparing the transport so Close can always
+// acquire it, fail the transport and unblock a pending open.
 func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
+	lme.openMu.Lock()
+	defer lme.openMu.Unlock()
+
+	transport, port, generation, err := lme.prepareOpen(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err := transport.open(ctx, port, generation); err != nil {
+		return err
+	}
+
+	lme.persistentMu.Lock()
+	lme.streamGeneration = generation
+	lme.persistentMu.Unlock()
+
+	return nil
+}
+
+func (lme *LMEConnection) prepareOpen(ctx context.Context) (*lmeTransport, uint32, uint64, error) {
 	lme.persistentMu.Lock()
 	defer lme.persistentMu.Unlock()
 
@@ -593,11 +618,11 @@ func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
 			select {
 			case <-transport.done:
 			case <-ctx.Done():
-				return ctx.Err()
+				return nil, 0, 0, ctx.Err()
 			}
 
 			if err := lme.recoverPersistent(failure); err != nil {
-				return err
+				return nil, 0, 0, err
 			}
 
 			transport = nil
@@ -621,13 +646,7 @@ func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
 		port = defaultLMEPort
 	}
 
-	if err := transport.open(ctx, port, lme.streamGeneration+1); err != nil {
-		return err
-	}
-
-	lme.streamGeneration++
-
-	return nil
+	return transport, port, lme.streamGeneration + 1, nil
 }
 
 func (lme *LMEConnection) recoverPersistent(failure error) error {
@@ -704,10 +723,11 @@ func (t *lmeTransport) shutdown() {
 }
 
 const (
-	lmeForwardRequest = "tcpip-forward"
-	lmeChannelLimit   = 8
-	lmeOpenAttempts   = 3
-	lmeOpenBackoff    = 100 * time.Millisecond
+	lmeForwardRequest       = "tcpip-forward"
+	lmeCancelForwardRequest = "cancel-tcpip-forward"
+	lmeChannelLimit         = 8
+	lmeOpenAttempts         = 3
+	lmeOpenBackoff          = 100 * time.Millisecond
 )
 
 type lmeChannel struct {
@@ -807,7 +827,7 @@ func (t *lmeTransport) send(frame []byte) error {
 }
 
 func (t *lmeTransport) OnGlobalRequest(req apf.GlobalRequest) bool {
-	if req.RequestType != lmeForwardRequest && req.RequestType != "cancel-tcpip-forward" {
+	if req.RequestType != lmeForwardRequest && req.RequestType != lmeCancelForwardRequest {
 		return false
 	}
 
