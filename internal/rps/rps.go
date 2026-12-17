@@ -262,18 +262,15 @@ func (amt *AMTActivationServer) ProcessMessage(message []byte) []byte {
 		logStatusMessage(statusMessage)
 
 		// The flow succeeded, but a component that does not end the flow (network, TLS, CIRA,
-		// AMT features, unconfiguration) may still have failed: report that through the exit code
-		// instead of exiting 0.
-		if failed := firstFailedComponent(statusMessage.Components); failed != nil {
-			amt.LastError = amt.exitCodeForFailure(failed)
-
-			// One line with the component, step, code, reason and call, in the same format as a
-			// failed flow, so the end of the log explains the exit code. Older RPS releases send
-			// no code for a failed component: the row above is all there is to show.
-			if failed.Code != "" {
-				log.Error(formatProvisioningError(failed, amt.subCommand()))
-			}
+		// AMT features) may still have failed: report that through the exit code
+		// instead of exiting 0. A process has one exit code, so the first failure sets it.
+		failed := failedComponents(statusMessage.Components)
+		if len(failed) > 0 {
+			amt.LastError = amt.exitCodeForFailure(failed[0])
 		}
+
+		amt.logComponentFailures(failed, "")
+		logUnconfigurationWarning(statusMessage.Components)
 
 		return nil
 	case "error":
@@ -305,22 +302,24 @@ func (amt *AMTActivationServer) ProcessMessage(message []byte) []byte {
 			return nil
 		}
 
-		// Structured failure: per-component summary (when present), the flow's own status text,
-		// then one line that names the failing component, step, code and reason, so the edge
-		// shows where and why the flow failed without reading RPS logs.
+		// Structured failure: component summary, then one line naming the failing step and reason.
 		if statusMessage.Components != nil {
 			logStatusMessage(statusMessage)
 		}
 
 		failure := statusMessage.Error
 
-		// Status is the task-specific message (e.g. why a password change failed); keep it unless
-		// the structured line already says the same thing.
-		if statusMessage.Status != "" && statusMessage.Status != failure.Reason {
+		// Log the status text unless the summary or the failure line already shows it.
+		if statusMessage.Status != "" && statusMessage.Status != failure.Reason &&
+			!statusShownInSummary(statusMessage.Components, statusMessage.Status) {
 			log.Error(statusMessage.Status)
 		}
 
 		log.Error(formatProvisioningError(failure, amt.subCommand()))
+
+		// Other failed components get their own line.
+		amt.logComponentFailures(failedComponents(statusMessage.Components), failure.Component)
+		logUnconfigurationWarning(statusMessage.Components)
 
 		amt.LastError = amt.exitCodeForFailure(failure)
 
@@ -353,7 +352,7 @@ func logStatusMessage(statusMessage StatusMessage) {
 		return
 	}
 
-	log.Info("Provisioning and Configuration Result : ")
+	log.Info("Provisioning and Configuration Result:")
 
 	// Every component surfaces its own mode inline (e.g. Activation shows [ACM]).
 	components := []struct {
@@ -417,75 +416,62 @@ func logComponentResult(label string, result *ComponentResult, showMode bool, wi
 		line += " " + detail
 	}
 
-	if result.Result == ComponentResultFailure {
-		line += failureSuffix(result)
-		log.Error(line)
-
-		// Second row: what the code means, so the cause is readable without the RPS logs.
-		if explanation := failureExplanation(result); explanation != "" {
-			log.Error(fmt.Sprintf("  %-*s %s", width+1, "", explanation))
-		}
-	} else {
+	switch {
+	case result.Result != ComponentResultFailure:
 		log.Info(line)
+	case label == componentUnconfiguration:
+		// A failed unconfiguration does not fail the run: show it as a warning.
+		log.Warn(line + failureSuffix(result))
+	default:
+		log.Error(line + failureSuffix(result))
 	}
 }
 
-// failureExplanation renders the description of a failed component's code, with the underlying
-// error text when RPS sent one. Empty when RPS sent neither, or when it only repeats Details.
-// The error text is left out when it only repeats the description.
-func failureExplanation(result *ComponentResult) string {
-	explanation := result.Reason
-	if explanation == result.Details {
-		explanation = ""
-	}
-
-	if result.Detail != "" && result.Detail != result.Details && result.Detail != result.Reason {
-		if explanation == "" {
-			return result.Detail
+// logComponentFailures logs one line per failed component, in the same format as a failed flow,
+// so every failure names its step, reason and WSMAN call. skip names a component that already
+// has its line. Older RPS releases send no code for a failed component: its row is all there is
+// to show.
+func (amt *AMTActivationServer) logComponentFailures(failed []*ProvisioningError, skip string) {
+	for _, failure := range failed {
+		if failure.Code != "" && failure.Component != skip {
+			log.Error(formatProvisioningError(failure, amt.subCommand()))
 		}
-
-		explanation += " (" + result.Detail + ")"
 	}
-
-	return explanation
 }
 
-// failureSuffix renders the structured failure detail RPS attaches to a failed component
-// (code, step, WSMAN call, AMT return value, HTTP status) as
-// " [CODE @ STEP, Class.Method, ReturnValue N, HTTP N]". Empty when the RPS release did not send
-// any of them, so legacy rows are unchanged.
+// logUnconfigurationWarning logs the step and WSMAN call of a failed unconfiguration as a warning.
+func logUnconfigurationWarning(c *ComponentResults) {
+	if c == nil || c.Unconfiguration == nil || c.Unconfiguration.Result != ComponentResultFailure ||
+		c.Unconfiguration.Code == "" {
+		return
+	}
+
+	log.Warn(formatProvisioningError(componentFailure(componentUnconfiguration, c.Unconfiguration), ""))
+}
+
+// statusShownInSummary reports whether a summary row already shows the status text.
+func statusShownInSummary(c *ComponentResults, status string) bool {
+	if c == nil {
+		return false
+	}
+
+	for _, result := range c.all() {
+		if reportableComponent(result) && result.Details == status {
+			return true
+		}
+	}
+
+	return false
+}
+
+// failureSuffix renders a failed component's code as " [CODE]". The step and WSMAN call are on
+// that component's failure line. Empty when RPS sent no code.
 func failureSuffix(result *ComponentResult) string {
-	parts := []string{}
-
-	code, step := result.Code, result.Step
-
-	if code != "" {
-		if step != "" {
-			code += " @ " + step
-		}
-
-		parts = append(parts, code)
-	} else if step != "" {
-		parts = append(parts, "@ "+step)
-	}
-
-	if result.WsmanCall != "" {
-		parts = append(parts, result.WsmanCall)
-	}
-
-	if result.AmtReturnValue != nil {
-		parts = append(parts, fmt.Sprintf("ReturnValue %d", *result.AmtReturnValue))
-	}
-
-	if result.HttpStatus != nil {
-		parts = append(parts, fmt.Sprintf("HTTP %d", *result.HttpStatus))
-	}
-
-	if len(parts) == 0 {
+	if result.Code == "" {
 		return ""
 	}
 
-	return " [" + strings.Join(parts, ", ") + "]"
+	return " [" + result.Code + "]"
 }
 
 // componentTLS is the TLS component name: both its summary label and its name on the wire.
@@ -552,12 +538,11 @@ func (s *StatusMessage) sanitize() {
 	}
 }
 
-// firstFailedComponent returns the first component of a successful flow that reported a failure,
-// as a failure the exit-code mapping understands, or nil when every component succeeded.
-// "First" is the order of the summary rows below, not the order RPS ran the steps (RPS does not
-// send that). A process has one exit code, so when several components failed this one sets it;
-// every failure is still shown in its own summary row.
-func firstFailedComponent(c *ComponentResults) *ProvisioningError {
+// failedComponents returns the components of a flow that reported a failure, as failures the
+// exit-code mapping understands. They are in the order of the summary rows, not the order RPS ran
+// the steps (RPS does not send that). Activation is left out: when it fails the flow ends and RPS
+// sends the failure itself. Unconfiguration is left out: its failure is only a warning.
+func failedComponents(c *ComponentResults) []*ProvisioningError {
 	if c == nil {
 		return nil
 	}
@@ -573,31 +558,39 @@ func firstFailedComponent(c *ComponentResults) *ProvisioningError {
 		{"CIRAProxy", c.CIRAProxy},
 		{"CIRAConnection", c.CIRAConnection},
 		{"Features", c.Features},
-		{componentUnconfiguration, c.Unconfiguration},
 	}
+
+	var failed []*ProvisioningError
 
 	for _, comp := range components {
-		if comp.result != nil && comp.result.Result == ComponentResultFailure {
-			// Reason describes the code; older RPS releases send only the Details text.
-			reason := comp.result.Reason
-			if reason == "" {
-				reason = comp.result.Details
-			}
-
-			return &ProvisioningError{
-				Code:           comp.result.Code,
-				Component:      comp.name,
-				Step:           comp.result.Step,
-				Reason:         reason,
-				AmtReturnValue: comp.result.AmtReturnValue,
-				HttpStatus:     comp.result.HttpStatus,
-				WsmanCall:      comp.result.WsmanCall,
-				Detail:         comp.result.Detail,
-			}
+		if comp.result == nil || comp.result.Result != ComponentResultFailure {
+			continue
 		}
+
+		failed = append(failed, componentFailure(comp.name, comp.result))
 	}
 
-	return nil
+	return failed
+}
+
+// componentFailure converts a failed component row to the failure the log line and exit code use.
+func componentFailure(name string, result *ComponentResult) *ProvisioningError {
+	// Reason describes the code; older RPS releases send only the Details text.
+	reason := result.Reason
+	if reason == "" {
+		reason = result.Details
+	}
+
+	return &ProvisioningError{
+		Code:           result.Code,
+		Component:      name,
+		Step:           result.Step,
+		Reason:         reason,
+		AmtReturnValue: result.AmtReturnValue,
+		HttpStatus:     result.HttpStatus,
+		WsmanCall:      result.WsmanCall,
+		Detail:         result.Detail,
+	}
 }
 
 // failureLabel names the flow that failed, so a deactivation or maintenance failure is not
@@ -610,6 +603,8 @@ func failureLabel(component, subCommand string) string {
 		return "Deactivation failed"
 	case "Maintenance":
 		return "Maintenance failed"
+	case componentUnconfiguration:
+		return "Unconfiguration failed"
 	case componentTimeSync:
 		if isMaintenanceSubCommand(subCommand) {
 			return "Maintenance failed"
@@ -691,8 +686,6 @@ func (amt *AMTActivationServer) exitCodeForFailure(e *ProvisioningError) utils.C
 		code = utils.CIRAConfigurationFailed
 	case "Features":
 		code = utils.AMTFeaturesConfigurationFailed
-	case componentUnconfiguration:
-		code = utils.DeleteConfigsFailed
 	case "Deactivation":
 		code = utils.DeactivationFailed
 	case "Maintenance", componentTimeSync:
