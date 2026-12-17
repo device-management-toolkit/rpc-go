@@ -129,6 +129,9 @@ type Executor struct {
 	// blocked forever on a stream channel that never closes.
 	lmeForwarderStop chan struct{}
 	lmeForwarderDone chan struct{}
+	lmePersistent    bool
+	lmeWatchdog      *time.Timer
+	lmeStreamChannel uint32
 }
 type ExecutorConfig struct {
 	URL              string
@@ -179,6 +182,7 @@ func NewExecutor(config ExecutorConfig) (Executor, error) {
 		client.localManagement = lme
 
 		client.isLME = true
+
 		if err := client.localManagement.Initialize(); err != nil {
 			// Initialize can fail after it opened the MEI device, so close it here too.
 			client.localManagement.Close()
@@ -221,7 +225,14 @@ func (e *Executor) MakeItSo(messageRequest Message) error {
 	rpsDataChannel := e.server.Listen()
 
 	// Deferred before Send, so a failed Send also releases the LMS/LME connection.
-	defer func() { e.localManagement.Close() }()
+	defer func() {
+		if e.isLME {
+			e.stopLMEWatchdog()
+			e.stopLMEForwarder()
+		}
+
+		e.localManagement.Close()
+	}()
 
 	log.Debug("sending activation request to RPS")
 
@@ -246,7 +257,13 @@ func (e *Executor) MakeItSo(messageRequest Message) error {
 				return e.lastError
 			}
 		case event := <-e.stream:
-			e.handleStreamedEvent(event)
+			if e.isLME {
+				e.handleLMEStreamedEvent(event)
+			} else {
+				e.handleStreamedEvent(event)
+			}
+		case <-e.lmeWatchdogChannel():
+			e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: context.DeadlineExceeded})
 		case <-interrupt:
 			e.HandleInterrupt()
 
@@ -340,10 +357,12 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 		return false
 	}
 
-	// Streaming is negotiated only for LMS. LME keeps its APF channel and
-	// coalesced response lifecycle, including when RPS advertises streaming.
 	if !e.isLME {
 		if e.selectTLSSession(msg) {
+			return false
+		}
+	} else if e.canSelectLMETLS(msg) {
+		if e.selectLMETLSSession(msg) {
 			return false
 		}
 	} else if len(msg.Payload) >= 6 && msg.Payload[0] == 0x16 && msg.Payload[5] == 0x01 {
@@ -355,7 +374,13 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 
 	// Set up connection and listener based on transport mode
 	if e.isLME {
-		if e.tlsTunnelActive {
+		if e.tlsTunnelActive && (e.lmePersistent || e.tlsSessionID != "") {
+			if err := e.prepareLMEPersistent(); err != nil {
+				e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+
+				return false
+			}
+		} else if e.tlsTunnelActive {
 			if err := e.prepareLMETunnel(); err != nil {
 				e.lastError = err
 
@@ -385,6 +410,16 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 			e.localManagement.Close()
 			e.lmConnected = false
 		}()
+	}
+
+	if e.isLME && e.lmePersistent && e.tlsSessionID != "" {
+		if err := e.localManagement.Send(msg.Payload); err != nil {
+			e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+		} else {
+			e.touchLMEWatchdog()
+		}
+
+		return false
 	}
 
 	if !e.isLME && e.tlsTunnelActive && e.tlsSessionID != "" {
@@ -649,6 +684,7 @@ func (e *Executor) prepareLME() error {
 				lastErr = errFromLMS
 
 				log.Debugf("APF channel open rejected (%v); retrying", errFromLMS)
+
 				time.Sleep(lmeChannelOpenRetryDelay)
 
 				continue
@@ -694,8 +730,8 @@ func (e *Executor) resetHandshake() *sync.WaitGroup {
 // APF_CHANNEL_DATA chunks after one arrives, before returning to wait for the
 // next RPS message. Long enough to coalesce TLS handshake fragments, short
 // enough not to add noticeable latency to each round-trip.
-const (
-	lmeTunnelIdleWindow = 200 * time.Millisecond
+var (
+	lmeTunnelIdleWindow = time.Duration(envInt("RPC_LME_IDLE_MS", 200)) * time.Millisecond
 
 	// lmeTunnelCloseWait is how long the LME tunnel receive loop keeps waiting,
 	// after AMT's response data has stopped arriving, specifically for the trailing
@@ -707,7 +743,7 @@ const (
 	// its own multi-second timeout before re-handshaking. AMT emits the close
 	// within a few hundred ms of the response, so this returns early in practice;
 	// the cap only applies on the rare round where AMT keeps the channel open.
-	lmeTunnelCloseWait = 1500 * time.Millisecond
+	lmeTunnelCloseWait = time.Duration(envInt("RPC_LME_CLOSE_WAIT_MS", 1500)) * time.Millisecond
 )
 
 // lmeTunnelFirstByteTimeout bounds how long the LME tunnel receive loop waits
@@ -1097,7 +1133,13 @@ func (e *Executor) handlePortSwitch(jsonData string) error {
 	// socket that isn't listening (that's why we're on LME in the first
 	// place). Keep the LME handle, honor the delay, flip the port.
 	if e.isLME {
-		if err := waitWithSignal(time.Duration(delaySeconds) * time.Second); err != nil {
+		if e.lmePersistent {
+			e.retireLMEStream()
+			e.setTLSSession("")
+			e.peerClosed = false
+		}
+
+		if err := e.waitLMEPortSwitch(psPayload.Port, time.Duration(delaySeconds)*time.Second); err != nil {
 			return err
 		}
 
@@ -1315,4 +1357,260 @@ func (e *Executor) handleStreamedEvent(event lm.StreamEvent) {
 			log.Error(err)
 		}
 	}
+}
+
+func (e *Executor) canSelectLMETLS(request ProcessedMessage) bool {
+	if !e.tlsTunnelActive || request.Method != MethodTLSData {
+		return false
+	}
+
+	if _, ok := e.localManagement.(lm.LMETLSConnection); !ok {
+		return false
+	}
+
+	return e.lmePersistent || (os.Getenv("RPC_LME_STREAMING") != "0" && request.TLSSessionID != "")
+}
+
+func (e *Executor) selectLMETLSSession(request ProcessedMessage) bool {
+	if _, retired := e.retiredTLSSessions[request.TLSSessionID]; retired && request.TLSSessionID != "" {
+		return true
+	}
+
+	hello := len(request.Payload) >= 6 && request.Payload[0] == 0x16 && request.Payload[5] == 0x01
+
+	newSession := request.TLSSessionID != "" && request.TLSSessionID != e.tlsSessionID
+	if hello || newSession {
+		e.retireLMEStream()
+		e.setTLSSession(request.TLSSessionID)
+	}
+
+	if e.peerClosed && !hello && !newSession {
+		e.sendLMEReset(io.EOF, false)
+
+		return true
+	}
+
+	return false
+}
+
+func (e *Executor) retireLMEStream() {
+	e.stopLMEWatchdog()
+	e.stopLMEForwarder()
+	e.stream = nil
+	e.streamGeneration = 0
+	e.lmeStreamChannel = 0
+	e.lmConnected = false
+
+	e.lmListening = false
+	if connection, ok := e.localManagement.(lm.LMETLSConnection); ok {
+		connection.RetireTLSChannel()
+	}
+}
+
+func (e *Executor) prepareLMEPersistent() error {
+	if e.lmConnected {
+		return nil
+	}
+
+	connection, ok := e.localManagement.(lm.LMETLSConnection)
+	if !ok {
+		return errors.New("LME transport does not support persistent TLS channels")
+	}
+
+	if !e.lmePersistent {
+		if err := e.finishLegacyLMEReader(); err != nil {
+			return err
+		}
+
+		e.lmePersistent = true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+	defer cancel()
+
+	if err := connection.OpenTLSChannel(ctx); err != nil {
+		return fmt.Errorf("open LME TLS channel: %w", err)
+	}
+
+	generation, stream := connection.StartTLSStream()
+	if stream == nil || generation == 0 {
+		return errors.New("LME transport returned no confirmed stream")
+	}
+
+	e.streamGeneration = generation
+	e.lmeStreamChannel = 0
+	e.lmConnected = true
+	e.lmListening = true
+
+	e.peerClosed = false
+	if e.tlsSessionID != "" {
+		e.stream = stream
+		e.touchLMEWatchdog()
+	} else {
+		e.startLMEBufferedStream(stream)
+	}
+
+	return nil
+}
+
+func (e *Executor) finishLegacyLMEReader() error {
+	connection, ok := e.localManagement.(*lm.LMEConnection)
+	if !ok || e.lmeListenDone == nil {
+		return nil
+	}
+
+	e.stopLMEForwarder()
+	connection.StopListen()
+
+	select {
+	case <-e.lmeListenDone:
+		e.lmeListenDone = nil
+
+		connection.CloseChannel()
+
+		return nil
+	case <-time.After(lmeListenStopTimeout):
+		return errors.New("previous LME reader did not stop")
+	}
+}
+
+func (e *Executor) startLMEBufferedStream(stream <-chan lm.StreamEvent) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	e.lmeForwarderStop, e.lmeForwarderDone = stop, done
+
+	e.lmeListenDone = done
+	go func() {
+		defer close(done)
+
+		for {
+			select {
+			case <-stop:
+				return
+			case event, ok := <-stream:
+				if !ok {
+					return
+				}
+
+				if event.Err != nil {
+					select {
+					case e.data <- nil:
+					case <-stop:
+					}
+
+					return
+				}
+
+				if len(event.Data) != 0 {
+					select {
+					case e.data <- event.Data:
+					case <-stop:
+						return
+					}
+				}
+			}
+		}
+	}()
+}
+
+func (e *Executor) handleLMEStreamedEvent(event lm.StreamEvent) {
+	if event.Generation != e.streamGeneration {
+		return
+	}
+
+	if event.Channel != 0 && e.lmeStreamChannel != 0 && event.Channel != e.lmeStreamChannel {
+		return
+	}
+
+	if event.Channel != 0 {
+		e.lmeStreamChannel = event.Channel
+	}
+
+	if len(event.Data) != 0 {
+		message := e.payload.CreateMessageResponse(event.Data, MethodTLSData)
+
+		message.TLSSessionID = e.tlsSessionID
+		if err := e.server.Send(message); err != nil {
+			event.Err = err
+		} else {
+			e.touchLMEWatchdog()
+		}
+	}
+
+	if event.Err == nil {
+		return
+	}
+
+	e.retireLMEStream()
+	e.peerClosed = true
+	e.sendLMEReset(event.Err, errors.Is(event.Err, io.EOF))
+}
+
+func (e *Executor) sendLMEReset(err error, streamClosed bool) {
+	message := e.payload.CreateMessageResponse([]byte(err.Error()), MethodConnectionReset)
+	message.TLSSessionID = e.tlsSessionID
+
+	message.StreamClosed = streamClosed
+	if err := e.server.Send(message); err != nil {
+		log.Error(err)
+	}
+}
+
+func (e *Executor) touchLMEWatchdog() {
+	if e.lmeWatchdog == nil {
+		e.lmeWatchdog = time.NewTimer(utils.TLSTunnelResponseTimeout * time.Second)
+	} else {
+		e.lmeWatchdog.Reset(utils.TLSTunnelResponseTimeout * time.Second)
+	}
+}
+
+func (e *Executor) stopLMEWatchdog() {
+	if e.lmeWatchdog != nil {
+		e.lmeWatchdog.Stop()
+		e.lmeWatchdog = nil
+	}
+}
+
+func (e *Executor) lmeWatchdogChannel() <-chan time.Time {
+	if e.isLME && e.lmeWatchdog != nil {
+		return e.lmeWatchdog.C
+	}
+
+	return nil
+}
+
+type lmeForwardWaiter interface {
+	ForwardVersion(uint32) uint64
+	WaitForForward(context.Context, uint32, uint64) error
+}
+
+func (e *Executor) waitLMEPortSwitch(portText string, delay time.Duration) error {
+	waiter, ok := e.localManagement.(lmeForwardWaiter)
+	if !ok || !e.lmePersistent || os.Getenv("RPC_LME_EVENT_WAIT") != "1" {
+		return waitWithSignal(delay)
+	}
+
+	port, err := strconv.ParseUint(portText, 10, 32)
+	if err != nil {
+		return fmt.Errorf("port switch: invalid port %q: %w", portText, err)
+	}
+
+	started := time.Now()
+
+	interrupt, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ctx, cancel := context.WithTimeout(interrupt, delay)
+	defer cancel()
+
+	err = waiter.WaitForForward(ctx, uint32(port), waiter.ForwardVersion(uint32(port)))
+
+	if interrupt.Err() != nil {
+		return fmt.Errorf("port-switch wait interrupted: %w", interrupt.Err())
+	}
+
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+
+	return waitWithSignal(max(0, delay-time.Since(started)))
 }
