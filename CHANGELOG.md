@@ -1,3 +1,10 @@
+## [3.1.4](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.3...v3.1.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **local:** never fall back to HECI when LMS accepted the connection ([#1770](https://github.com/device-management-toolkit/rpc-go/issues/1770)) ([5c29da1](https://github.com/device-management-toolkit/rpc-go/commit/5c29da19261241e84839722196547850e8a4ec10))
+
 ## [3.1.3](https://github.com/device-management-toolkit/rpc-go/compare/v3.1.2...v3.1.3) (2026-12-17)
 
 
