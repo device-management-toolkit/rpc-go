@@ -935,3 +935,45 @@ func TestRetiredTLSSessionCannotReplaceCurrentTunnel(t *testing.T) {
 		})
 	}
 }
+
+func TestLMEStreamingWriteFailureDeliversQueuedFinalBytesFirst(t *testing.T) {
+	conn, response, err := websocket.DefaultDialer.Dial(testUrl, nil)
+	if response != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+
+	// AMT's final bytes and EOF are already queued when the next RPS write fails.
+	events := make(chan lm.StreamEvent, 2)
+	events <- lm.StreamEvent{Generation: 1, Data: []byte("final")}
+
+	events <- lm.StreamEvent{Generation: 1, Err: io.EOF}
+
+	local := &lmeStreamTestLM{streamTestLM: streamTestLM{events: events, sendErr: net.ErrClosed}}
+	executor := Executor{server: AMTActivationServer{Conn: conn}, localManagement: local, isLME: true, tlsTunnelActive: true}
+	request, err := json.Marshal(Message{Method: MethodTLSData, TLSSessionID: "queued", Payload: base64.StdEncoding.EncodeToString([]byte("write"))})
+	require.NoError(t, err)
+	require.False(t, executor.HandleDataFromRPS(request))
+
+	var data Message
+	require.NoError(t, conn.ReadJSON(&data))
+	require.Equal(t, MethodTLSData, data.Method)
+	require.Equal(t, "queued", data.TLSSessionID)
+
+	payload, err := base64.StdEncoding.DecodeString(data.Payload)
+	require.NoError(t, err)
+	require.Equal(t, "final", string(payload))
+
+	var reset Message
+	require.NoError(t, conn.ReadJSON(&reset))
+	require.Equal(t, MethodConnectionReset, reset.Method)
+	require.True(t, reset.StreamClosed, "the queued EOF, not the write error, must end the stream")
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+	require.Error(t, conn.ReadJSON(&Message{}), "no second reset for the same stream")
+}
