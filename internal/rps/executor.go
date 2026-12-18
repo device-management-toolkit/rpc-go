@@ -414,7 +414,11 @@ func (e *Executor) HandleDataFromRPS(dataFromServer []byte) bool {
 
 	if e.isLME && e.lmePersistent && e.tlsSessionID != "" {
 		if err := e.localManagement.Send(msg.Payload); err != nil {
-			e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+			// AMT's final bytes or EOF may already be queued; deliver them in order
+			// before the synthetic write error retires the stream.
+			if !e.drainLMEStream() {
+				e.handleLMEStreamedEvent(lm.StreamEvent{Generation: e.streamGeneration, Err: err})
+			}
 		} else {
 			e.touchLMEWatchdog()
 		}
@@ -1510,6 +1514,30 @@ func (e *Executor) startLMEBufferedStream(stream <-chan lm.StreamEvent) {
 			}
 		}
 	}()
+}
+
+// drainLMEStream forwards receive events already queued on the session stream,
+// without blocking. It reports whether the stream was retired while draining
+// (a terminal event was handled), in which case no further reset is needed.
+func (e *Executor) drainLMEStream() bool {
+	for e.stream != nil {
+		select {
+		case event, ok := <-e.stream:
+			if !ok {
+				return false
+			}
+
+			e.handleLMEStreamedEvent(event)
+
+			if e.stream == nil {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+
+	return false
 }
 
 func (e *Executor) handleLMEStreamedEvent(event lm.StreamEvent) {
