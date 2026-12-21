@@ -11,6 +11,7 @@ import (
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/environmentdetection"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/managementpresence"
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/publickey"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/remoteaccess"
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/userinitiatedconnection"
 	"github.com/device-management-toolkit/rpc-go/v2/internal/commands"
@@ -228,6 +229,7 @@ func TestCIRACmd_Run(t *testing.T) {
 			AMTPassword: "test-pass",
 		}
 
+		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("cert-handle", nil)
 		// Mock clearCIRA operations - simulate error
 		mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return(nil, errors.New("clear cira error"))
 
@@ -258,9 +260,8 @@ func TestCIRACmd_Run(t *testing.T) {
 			AMTPassword: "test-pass",
 		}
 
-		// Mock clearCIRA operations (successful)
-		mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return([]remoteaccess.RemoteAccessPolicyAppliesToMPSResponse{}, nil)
-		mockWSMAN.EXPECT().GetMPSSAP().Return([]managementpresence.ManagementRemoteResponse{}, nil)
+		// The root cannot be added and the store listing is empty: the plain error is returned, nothing is cleared
+		mockWSMAN.EXPECT().GetPublicKeyCerts().Return(nil, nil)
 
 		// Mock AddTrustedRootCert to return an error (not the "already exists" error)
 		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("", errors.New("cert add error"))
@@ -773,6 +774,7 @@ func TestCIRACmd_Run(t *testing.T) {
 		cmd := &CIRACmd{ConfigureBaseCmd: ConfigureBaseCmd{AMTBaseCmd: commands.AMTBaseCmd{ControlMode: 1, WSMan: mockWSMAN}}, MPSPassword: "mps123", MPSAddress: "mps.example.com", MPSCert: "test-cert", EnvironmentDetection: []string{"example.com"}}
 		ctx := &commands.Context{AMTCommand: mockAMT, AMTPassword: "test-pass"}
 
+		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("cert-handle", nil)
 		mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return([]remoteaccess.RemoteAccessPolicyAppliesToMPSResponse{{}}, nil)
 		mockWSMAN.EXPECT().RemoveRemoteAccessPolicyRules().Return(errors.New("remove rap rules error"))
 
@@ -790,6 +792,7 @@ func TestCIRACmd_Run(t *testing.T) {
 		cmd := &CIRACmd{ConfigureBaseCmd: ConfigureBaseCmd{AMTBaseCmd: commands.AMTBaseCmd{ControlMode: 1, WSMan: mockWSMAN}}, MPSPassword: "mps123", MPSAddress: "mps.example.com", MPSCert: "test-cert", EnvironmentDetection: []string{"example.com"}}
 		ctx := &commands.Context{AMTCommand: mockAMT, AMTPassword: "test-pass"}
 
+		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("cert-handle", nil)
 		mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return([]remoteaccess.RemoteAccessPolicyAppliesToMPSResponse{}, nil)
 		mockWSMAN.EXPECT().GetMPSSAP().Return([]managementpresence.ManagementRemoteResponse{{Name: "mps1"}}, nil)
 		mockWSMAN.EXPECT().RemoveMPSSAP("mps1").Return(errors.New("remove mps error"))
@@ -826,4 +829,90 @@ func TestValidateURL_Strict(t *testing.T) {
 			t.Errorf("unexpected error for input %q: %v", c.in, err)
 		}
 	}
+}
+
+func TestCIRACmd_Run_CertificateStoreFull(t *testing.T) {
+	roots := []publickey.RefinedPublicKeyCertificateResponse{
+		{InstanceID: "Intel(r) AMT Certificate: Handle: 0", Subject: "CN=system", TrustedRootCertificate: true, ReadOnlyCertificate: true},
+		{InstanceID: "Intel(r) AMT Certificate: Handle: 1", Subject: "CN=old-mps-1", Issuer: "CN=old-mps-1", TrustedRootCertificate: true},
+		{InstanceID: "Intel(r) AMT Certificate: Handle: 2", Subject: "CN=old-mps-2", Issuer: "CN=old-mps-2", TrustedRootCertificate: true},
+		{InstanceID: "Intel(r) AMT Certificate: Handle: 3", Subject: "CN=client", TrustedRootCertificate: false},
+	}
+	full := errors.New("non-zero return code: 23")
+
+	newCmd := func(t *testing.T, deleteCert string) (*CIRACmd, *mock.MockWSMANer, *commands.Context) {
+		ctrl := gomock.NewController(t)
+		t.Cleanup(ctrl.Finish)
+
+		mockAMT := mock.NewMockInterface(ctrl)
+		mockWSMAN := mock.NewMockWSMANer(ctrl)
+		cmd := &CIRACmd{ConfigureBaseCmd: ConfigureBaseCmd{AMTBaseCmd: commands.AMTBaseCmd{ControlMode: 1, WSMan: mockWSMAN}}, MPSPassword: "mps123", MPSAddress: "mps.example.com", MPSCert: "test-cert", EnvironmentDetection: []string{"example.com"}, DeleteCert: deleteCert}
+
+		return cmd, mockWSMAN, &commands.Context{AMTCommand: mockAMT, AMTPassword: "test-pass"}
+	}
+
+	t.Run("store_full_without_choice_keeps_existing_configuration", func(t *testing.T) {
+		orig := selectRootToDelete
+		selectRootToDelete = func([]userRoot) int { return -1 }
+
+		defer func() { selectRootToDelete = orig }()
+
+		cmd, mockWSMAN, ctx := newCmd(t, "")
+		// nothing is cleared, nothing is deleted
+		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("", full)
+		mockWSMAN.EXPECT().GetPublicKeyCerts().Return(roots, nil)
+
+		err := cmd.Run(ctx)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to add trusted root certificate")
+		assert.Contains(t, err.Error(), "holds 2 user trusted root")
+		assert.Contains(t, err.Error(), "--deleteCert")
+	})
+
+	t.Run("delete_cert_flag_deletes_and_retries", func(t *testing.T) {
+		cmd, mockWSMAN, ctx := newCmd(t, "Intel(r) AMT Certificate: Handle: 2")
+		gomock.InOrder(
+			mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("", full),
+			mockWSMAN.EXPECT().GetPublicKeyCerts().Return(roots, nil),
+			mockWSMAN.EXPECT().DeletePublicCert("Intel(r) AMT Certificate: Handle: 2").Return(nil),
+			mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("cert-handle", nil),
+			// the existing configuration is cleared only after the root was added; stop there
+			mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return(nil, errors.New("stop here")),
+		)
+
+		err := cmd.Run(ctx)
+		assert.ErrorContains(t, err, "failed to clear existing CIRA configuration")
+	})
+
+	t.Run("delete_cert_flag_with_unknown_or_readonly_id_is_rejected", func(t *testing.T) {
+		cmd, mockWSMAN, ctx := newCmd(t, "Intel(r) AMT Certificate: Handle: 0")
+		mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("", full)
+		mockWSMAN.EXPECT().GetPublicKeyCerts().Return(roots, nil)
+
+		err := cmd.Run(ctx)
+		assert.ErrorContains(t, err, "is not one of the stored user trusted roots")
+	})
+
+	t.Run("interactive_choice_deletes_selected_root", func(t *testing.T) {
+		orig := selectRootToDelete
+		selectRootToDelete = func(r []userRoot) int {
+			assert.Len(t, r, 2)
+
+			return 0
+		}
+
+		defer func() { selectRootToDelete = orig }()
+
+		cmd, mockWSMAN, ctx := newCmd(t, "")
+		gomock.InOrder(
+			mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("", full),
+			mockWSMAN.EXPECT().GetPublicKeyCerts().Return(roots, nil),
+			mockWSMAN.EXPECT().DeletePublicCert("Intel(r) AMT Certificate: Handle: 1").Return(nil),
+			mockWSMAN.EXPECT().AddTrustedRootCert("test-cert").Return("cert-handle", nil),
+			mockWSMAN.EXPECT().GetRemoteAccessPolicies().Return(nil, errors.New("stop here")),
+		)
+
+		err := cmd.Run(ctx)
+		assert.ErrorContains(t, err, "failed to clear existing CIRA configuration")
+	})
 }
