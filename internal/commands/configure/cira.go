@@ -6,10 +6,13 @@
 package configure
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/amt/environmentdetection"
@@ -18,6 +21,7 @@ import (
 	"github.com/device-management-toolkit/rpc-go/v2/pkg/utils"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/term"
 )
 
 // CIRACmd represents CIRA configuration
@@ -29,6 +33,7 @@ type CIRACmd struct {
 	MPSCert                string   `help:"MPS Root Public Certificate" env:"MPS_CERT" name:"mpscert" kong:"required"`
 	EnvironmentDetection   []string `help:"Environment Detection (comma separated)" env:"ENVIRONMENT_DETECTION" name:"envdetection"`
 	GenerateRandomPassword bool     `help:"Generate Random Password for connection with MPS" env:"GENERATE_RANDOM_PASSWORD" name:"generateRandomPassword"`
+	DeleteCert             string   `help:"Instance ID of a user trusted root certificate to delete when the AMT certificate store is full (listed in the error message)" name:"deleteCert"`
 }
 
 // AfterApply runs AMT setup before printing a warning for an MPS password supplied on the CLI.
@@ -111,22 +116,17 @@ func (cmd *CIRACmd) Run(ctx *commands.Context) error {
 		return ErrDeviceNotActivated
 	}
 
-	// Clear existing CIRA configuration
-	err := cmd.clearCIRA()
+	// Add the trusted root certificate first: when the AMT certificate store is full the
+	// command stops here and the existing CIRA configuration is still in place.
+	err := cmd.addTrustedRoot()
 	if err != nil {
-		return fmt.Errorf("failed to clear existing CIRA configuration: %w", err)
+		return err
 	}
 
-	// Add trusted root certificate
-	_, err = cmd.WSMan.AddTrustedRootCert(cmd.MPSCert)
+	// Clear existing CIRA configuration
+	err = cmd.clearCIRA()
 	if err != nil {
-		if err.Error() == "Root Certificate already exists and must be removed before continuing" {
-			log.Warn("Root Certificate already exists. Continuing with the existing certificate.")
-		} else {
-			return fmt.Errorf("failed to add trusted root certificate: %w", err)
-		}
-	} else {
-		log.Info("successfully added the trusted root certificate")
+		return fmt.Errorf("failed to clear existing CIRA configuration: %w", err)
 	}
 
 	// Add MPS server
@@ -291,6 +291,121 @@ func (cmd *CIRACmd) validateURL(raw string) error {
 			return fmt.Errorf("invalid character '%c' in domain label '%s'", ch, l)
 		}
 	}
+
+	return nil
+}
+
+const rootAlreadyExistsMsg = "Root Certificate already exists and must be removed before continuing"
+
+// userRoot describes a user trusted root certificate in the AMT certificate store.
+type userRoot struct {
+	InstanceID string
+	Subject    string
+	Issuer     string
+}
+
+// selectRootToDelete lets the user choose one of the stored trusted roots (index into roots) or
+// returns -1 to give up. It is a variable so tests can replace it; the default asks on the terminal
+// and returns -1 when stdin is not a terminal.
+var selectRootToDelete = func(roots []userRoot) int {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return -1
+	}
+
+	fmt.Fprint(os.Stderr, "Enter the number of the certificate to delete (empty to cancel): ")
+
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return -1
+	}
+
+	n, convErr := strconv.Atoi(strings.TrimSpace(line))
+	if convErr != nil || n < 1 || n > len(roots) {
+		return -1
+	}
+
+	return n - 1
+}
+
+// userTrustedRoots lists the user trusted roots (not the read-only ones) that occupy the store.
+func (cmd *CIRACmd) userTrustedRoots() ([]userRoot, error) {
+	certs, err := cmd.WSMan.GetPublicKeyCerts()
+	if err != nil {
+		return nil, err
+	}
+
+	roots := []userRoot{}
+
+	for _, c := range certs {
+		if c.TrustedRootCertificate && !c.ReadOnlyCertificate {
+			roots = append(roots, userRoot{InstanceID: c.InstanceID, Subject: c.Subject, Issuer: c.Issuer})
+		}
+	}
+
+	return roots, nil
+}
+
+// addTrustedRoot adds the MPS root certificate. When AMT refuses it (typically return code 23, the
+// certificate store is full) it lists the stored user roots and, with --deleteCert or an answer on the
+// terminal, deletes one and tries again.
+func (cmd *CIRACmd) addTrustedRoot() error {
+	_, err := cmd.WSMan.AddTrustedRootCert(cmd.MPSCert)
+	if err == nil {
+		log.Info("successfully added the trusted root certificate")
+
+		return nil
+	}
+
+	if err.Error() == rootAlreadyExistsMsg {
+		log.Warn("Root Certificate already exists. Continuing with the existing certificate.")
+
+		return nil
+	}
+
+	addErr := fmt.Errorf("failed to add trusted root certificate: %w", err)
+
+	roots, listErr := cmd.userTrustedRoots()
+	if listErr != nil || len(roots) == 0 {
+		return addErr
+	}
+
+	log.Warnf("Adding the certificate failed. The AMT certificate store holds %d user trusted root certificate(s); the store may be full (return code 23).", len(roots))
+
+	for i, r := range roots {
+		log.Warnf("  %d) %s (issuer %s, instance ID %s)", i+1, r.Subject, r.Issuer, r.InstanceID)
+	}
+
+	victim := ""
+
+	if cmd.DeleteCert != "" {
+		for _, r := range roots {
+			if r.InstanceID == cmd.DeleteCert {
+				victim = r.InstanceID
+			}
+		}
+
+		if victim == "" {
+			return fmt.Errorf("%w; --deleteCert %q is not one of the stored user trusted roots", addErr, cmd.DeleteCert)
+		}
+	} else if idx := selectRootToDelete(roots); idx >= 0 {
+		victim = roots[idx].InstanceID
+	}
+
+	if victim == "" {
+		return fmt.Errorf("%w; the AMT certificate store holds %d user trusted root(s), the store may be full. Rerun with --deleteCert <instance ID> to delete one of them (see the list above)", addErr, len(roots))
+	}
+
+	log.Warnf("Deleting trusted root certificate %s", victim)
+
+	if delErr := cmd.WSMan.DeletePublicCert(victim); delErr != nil {
+		return fmt.Errorf("failed to delete certificate %s: %w", victim, delErr)
+	}
+
+	if _, err = cmd.WSMan.AddTrustedRootCert(cmd.MPSCert); err != nil && err.Error() != rootAlreadyExistsMsg {
+		return fmt.Errorf("failed to add trusted root certificate after deleting %s: %w", victim, err)
+	}
+
+	log.Info("successfully added the trusted root certificate")
 
 	return nil
 }
