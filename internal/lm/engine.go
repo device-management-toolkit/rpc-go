@@ -6,8 +6,13 @@ package lm
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -42,9 +47,14 @@ type LMEConnection struct {
 	// stopListen retires the persistent tunnel Listen goroutine when a new TLS
 	// session (ClientHello) supersedes the current one, so two Receive loops
 	// never race on the same HECI handle. Recreated by EnableTunnel per session.
-	stopListen chan struct{}
-	stopClosed bool
-	stopMu     sync.Mutex
+	stopListen       chan struct{}
+	stopClosed       bool
+	stopMu           sync.Mutex
+	persistentMu     sync.Mutex
+	openMu           sync.Mutex
+	persistent       *lmeTransport
+	forwardPorts     map[uint32]bool
+	streamGeneration uint64
 }
 
 // SetPort changes the AMT-side port used for subsequent CHANNEL_OPENs.
@@ -138,7 +148,7 @@ type apfInitHandler struct {
 }
 
 func (h *apfInitHandler) OnGlobalRequest(req apf.GlobalRequest) bool {
-	if req.RequestType != "tcpip-forward" {
+	if req.RequestType != lmeForwardRequest && req.RequestType != lmeCancelForwardRequest {
 		return false
 	}
 
@@ -146,7 +156,8 @@ func (h *apfInitHandler) OnGlobalRequest(req apf.GlobalRequest) bool {
 		h.seenPorts = make(map[uint32]bool, len(apfMgmtPorts)+len(apfRedirPorts))
 	}
 
-	h.seenPorts[req.Port] = true
+	// A cancellation withdraws the port; record it as unavailable.
+	h.seenPorts[req.Port] = req.RequestType == lmeForwardRequest
 
 	return false
 }
@@ -234,6 +245,8 @@ func (lme *LMEConnection) Initialize() error {
 // MEI open that the HECI layer already performed.
 func (lme *LMEConnection) runAPFHandshake() error {
 	handler := &apfInitHandler{}
+	defer func() { lme.forwardPorts = handler.seenPorts }()
+
 	processor := apf.NewProcessor(handler)
 
 	var pv bytes.Buffer
@@ -402,6 +415,10 @@ func logLMEError(err error) {
 
 // Send writes data to LMS TCP Socket
 func (lme *LMEConnection) Send(data []byte) error {
+	if transport := lme.persistentTransport(); transport != nil {
+		return transport.sendData(data)
+	}
+
 	log.Debugf("sending message to LME, LME payload bytes=%d", len(data))
 
 	// Use the proper APF serialization function instead of manual binary.Write
@@ -522,7 +539,597 @@ func closeTargetsOurChannel(msg []byte, session *apf.Session) bool {
 // Close closes the LME connection
 func (lme *LMEConnection) Close() error {
 	log.Debug("closing connection to lme")
+	lme.persistentMu.Lock()
+	defer lme.persistentMu.Unlock()
+
+	if lme.persistent != nil {
+		lme.persistent.shutdown()
+		<-lme.persistent.done
+	}
+
 	lme.Command.Close()
 
 	return nil
+}
+
+const (
+	maxLMERXWindow        = 65536
+	lmeLegacyChannelSpace = 32
+)
+
+type LMETLSConnection interface {
+	TLSStreamReader
+	OpenTLSChannel(context.Context) error
+	RetireTLSChannel()
+}
+
+func lmeRXWindow() uint32 {
+	window, err := strconv.ParseUint(os.Getenv("RPC_LME_RX_WINDOW"), 10, 32)
+	if err != nil || window < apf.LME_RX_WINDOW_SIZE || window > maxLMERXWindow {
+		return apf.LME_RX_WINDOW_SIZE
+	}
+
+	return uint32(window)
+}
+
+func (lme *LMEConnection) persistentTransport() *lmeTransport {
+	lme.persistentMu.Lock()
+	defer lme.persistentMu.Unlock()
+
+	return lme.persistent
+}
+
+// OpenTLSChannel opens one LME TLS channel. Opens are serialized by openMu, but
+// persistentMu is held only while preparing the transport so Close can always
+// acquire it, fail the transport and unblock a pending open.
+func (lme *LMEConnection) OpenTLSChannel(ctx context.Context) error {
+	lme.openMu.Lock()
+	defer lme.openMu.Unlock()
+
+	transport, port, generation, err := lme.prepareOpen(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err := transport.open(ctx, port, generation); err != nil {
+		return err
+	}
+
+	lme.persistentMu.Lock()
+	lme.streamGeneration = generation
+	lme.persistentMu.Unlock()
+
+	return nil
+}
+
+func (lme *LMEConnection) prepareOpen(ctx context.Context) (*lmeTransport, uint32, uint64, error) {
+	lme.persistentMu.Lock()
+	defer lme.persistentMu.Unlock()
+
+	transport := lme.persistent
+	if transport != nil {
+		transport.mu.Lock()
+		failure := transport.err
+		transport.mu.Unlock()
+
+		if failure != nil {
+			transport.shutdown()
+
+			select {
+			case <-transport.done:
+			case <-ctx.Done():
+				return nil, 0, 0, ctx.Err()
+			}
+
+			if err := lme.recoverPersistent(failure); err != nil {
+				return nil, 0, 0, err
+			}
+
+			transport = nil
+		}
+	}
+
+	if transport == nil {
+		transport = newLMETransport(
+			func() ([]byte, int, error) { return lme.Command.Receive() },
+			func(frame []byte) error { return lme.Command.Send(frame) },
+			lme.Command.Heci.GetBufferSize(), lmeRXWindow(), lme.forwardPorts,
+		)
+		transport.next = lmeLegacyChannelSpace
+
+		lme.persistent = transport
+		go transport.listen()
+	}
+
+	port := lme.port
+	if port == 0 {
+		port = defaultLMEPort
+	}
+
+	return transport, port, lme.streamGeneration + 1, nil
+}
+
+func (lme *LMEConnection) recoverPersistent(failure error) error {
+	if errors.Is(failure, heci.ErrDeviceReinitialized) {
+		return lme.ReestablishAPF()
+	}
+
+	return lme.Initialize()
+}
+
+func (lme *LMEConnection) ForwardVersion(port uint32) uint64 {
+	transport := lme.persistentTransport()
+	if transport == nil {
+		return 0
+	}
+
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+
+	return transport.forwardEpoch[port]
+}
+
+func (lme *LMEConnection) WaitForForward(ctx context.Context, port uint32, version uint64) error {
+	transport := lme.persistentTransport()
+	if transport == nil {
+		return io.ErrClosedPipe
+	}
+
+	entry := &lmeChannel{forwardEpoch: version}
+
+	return transport.waitRetry(ctx, entry, port, 1, 0)
+}
+
+func (lme *LMEConnection) RetireTLSChannel() {
+	if transport := lme.persistentTransport(); transport != nil {
+		transport.retire()
+	}
+}
+
+func (lme *LMEConnection) StartTLSStream() (uint64, <-chan StreamEvent) {
+	if transport := lme.persistentTransport(); transport != nil {
+		return transport.startStream()
+	}
+
+	return 0, nil
+}
+
+func (t *lmeTransport) sendData(data []byte) error {
+	t.mu.Lock()
+	entry := t.current
+	t.mu.Unlock()
+
+	if entry == nil {
+		return io.ErrClosedPipe
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), utils.TLSTunnelResponseTimeout*time.Second)
+	defer cancel()
+
+	return entry.channel.Send(ctx, data, t.maxMessage)
+}
+
+func (t *lmeTransport) shutdown() {
+	t.retire()
+	t.failure(io.ErrClosedPipe)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	for _, entry := range t.channels {
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+	}
+}
+
+const (
+	lmeForwardRequest       = "tcpip-forward"
+	lmeCancelForwardRequest = "cancel-tcpip-forward"
+	lmeChannelLimit         = 8
+	lmeOpenAttempts         = 3
+	lmeOpenBackoff          = 100 * time.Millisecond
+)
+
+type lmeChannel struct {
+	forwardEpoch uint64
+	closeEpoch   uint64
+	channel      *apf.Channel
+	number       uint32
+	generation   uint64
+	retired      bool
+	cancel       context.CancelFunc
+	stream       <-chan StreamEvent
+}
+
+type lmeTransport struct {
+	apf.DefaultHandler
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	channels     map[uint32]*lmeChannel
+	ports        map[uint32]bool
+	forwardEpoch map[uint32]uint64
+	closeEpoch   uint64
+	changed      chan struct{}
+	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	err          error
+	next         uint32
+	current      *lmeChannel
+	window       uint32
+	maxMessage   uint32
+	write        func([]byte) error
+	read         func() ([]byte, int, error)
+}
+
+func newLMETransport(read func() ([]byte, int, error), write func([]byte) error, maxMessage, window uint32, ports map[uint32]bool) *lmeTransport {
+	if window == 0 {
+		window = apf.LME_RX_WINDOW_SIZE
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	t := &lmeTransport{
+		channels: make(map[uint32]*lmeChannel), ports: make(map[uint32]bool),
+		forwardEpoch: make(map[uint32]uint64),
+		changed:      make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
+		window: window, maxMessage: maxMessage, read: read, write: write,
+	}
+	for port, ready := range ports {
+		t.ports[port] = ready
+	}
+
+	return t
+}
+
+func (t *lmeTransport) notifyLocked() {
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+func (t *lmeTransport) failure(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.err != nil {
+		return
+	}
+
+	t.err = err
+	for _, entry := range t.channels {
+		entry.channel.Fail(err)
+	}
+
+	t.cancel()
+	t.notifyLocked()
+}
+
+func (t *lmeTransport) send(frame []byte) error {
+	t.writeMu.Lock()
+	t.mu.Lock()
+	failed := t.err
+	t.mu.Unlock()
+
+	if failed != nil {
+		t.writeMu.Unlock()
+
+		return failed
+	}
+
+	err := t.write(frame)
+	t.writeMu.Unlock()
+
+	if err != nil {
+		t.failure(err)
+	}
+
+	return err
+}
+
+func (t *lmeTransport) OnGlobalRequest(req apf.GlobalRequest) bool {
+	if req.RequestType != lmeForwardRequest && req.RequestType != lmeCancelForwardRequest {
+		return false
+	}
+
+	t.mu.Lock()
+	t.ports[req.Port] = req.RequestType == lmeForwardRequest
+	t.forwardEpoch[req.Port]++
+	t.notifyLocked()
+	t.mu.Unlock()
+
+	return false
+}
+
+func (t *lmeTransport) OnDisconnect(reason uint32) {
+	t.failure(fmt.Errorf("APF disconnected: reason %d", reason))
+}
+
+func (t *lmeTransport) listen() {
+	defer close(t.done)
+
+	processor := apf.NewProcessorWithOptions(t, apf.ProcessorOptions{RejectIncomingChannels: true})
+	for t.ctx.Err() == nil {
+		frame, count, err := t.read()
+		if heci.IsReadTimeout(err) {
+			continue
+		}
+
+		if err != nil {
+			t.failure(err)
+
+			return
+		}
+
+		if count == 0 {
+			continue
+		}
+
+		if count < 0 || count > len(frame) {
+			t.failure(io.ErrUnexpectedEOF)
+
+			return
+		}
+
+		frame = frame[:count]
+		if err := t.process(frame, processor); err != nil {
+			t.failure(err)
+
+			return
+		}
+	}
+}
+
+func (t *lmeTransport) process(frame []byte, processor *apf.Processor) error {
+	if frame[0] < apf.APF_CHANNEL_OPEN_CONFIRMATION || frame[0] > apf.APF_CHANNEL_CLOSE {
+		reply := processor.Process(frame, nil)
+		if reply.Len() != 0 {
+			return t.send(reply.Bytes())
+		}
+
+		return nil
+	}
+
+	number, err := apf.ChannelNumber(frame)
+	if err != nil {
+		return err
+	}
+
+	t.mu.Lock()
+	entry := t.channels[number]
+	t.mu.Unlock()
+
+	if entry == nil {
+		return nil
+	}
+
+	reply, err := entry.channel.Handle(frame)
+	if err != nil {
+		return err
+	}
+
+	if len(reply) != 0 {
+		if err := t.send(reply); err != nil {
+			return err
+		}
+	}
+
+	t.mu.Lock()
+
+	retired := entry.retired
+	if entry.channel.IsClosed() {
+		delete(t.channels, number)
+
+		if frame[0] == apf.APF_CHANNEL_CLOSE {
+			t.closeEpoch++
+		}
+
+		t.notifyLocked()
+	}
+	t.mu.Unlock()
+
+	if retired {
+		return entry.channel.Close()
+	}
+
+	return nil
+}
+
+func (t *lmeTransport) reserve(ctx context.Context, port uint32) (*lmeChannel, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		t.mu.Lock()
+		if t.err != nil {
+			err := t.err
+			t.mu.Unlock()
+
+			return nil, err
+		}
+
+		ready, known := t.ports[port]
+		if (!known || ready) && len(t.channels) < lmeChannelLimit {
+			if t.next == ^uint32(0) {
+				t.mu.Unlock()
+
+				return nil, errors.New("LME channel number space exhausted")
+			}
+
+			t.next++
+			entry := &lmeChannel{number: t.next}
+			entry.forwardEpoch = t.forwardEpoch[port]
+			entry.closeEpoch = t.closeEpoch
+			entry.channel = apf.NewChannel(entry.number, t.window, t.send)
+			t.channels[entry.number] = entry
+			t.mu.Unlock()
+
+			return entry, nil
+		}
+
+		changed := t.changed
+		t.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (t *lmeTransport) open(ctx context.Context, port uint32, generation uint64) error {
+	for attempt := 0; attempt < lmeOpenAttempts; attempt++ {
+		entry, err := t.reserve(ctx, port)
+		if err != nil {
+			t.mu.Lock()
+			full := len(t.channels) >= lmeChannelLimit
+			t.mu.Unlock()
+
+			if full && errors.Is(err, context.DeadlineExceeded) {
+				t.failure(err)
+			}
+
+			return err
+		}
+
+		frame := apf.ChannelOpenPortWithWindow(int(entry.number), port, t.window)
+		if err := t.send(frame.Bytes()); err != nil {
+			return err
+		}
+
+		err = entry.channel.WaitOpen(ctx)
+		if err == nil {
+			t.mu.Lock()
+			entry.generation = generation
+			t.current = entry
+			t.mu.Unlock()
+
+			return nil
+		}
+
+		var openErr *apf.ChannelOpenError
+		if !errors.As(err, &openErr) {
+			_ = entry.channel.Close()
+
+			if ctx.Err() != nil {
+				t.failure(err)
+			}
+
+			return err
+		}
+
+		if attempt+1 == lmeOpenAttempts || openErr.Reason == 3 {
+			return err
+		}
+
+		if err := t.waitRetry(ctx, entry, port, openErr.Reason, attempt); err != nil {
+			return err
+		}
+	}
+
+	return errors.New("LME channel open retry limit reached")
+}
+
+func (t *lmeTransport) waitRetry(ctx context.Context, entry *lmeChannel, port, reason uint32, attempt int) error {
+	if reason == 2 {
+		timer := time.NewTimer(lmeOpenBackoff << attempt)
+		defer timer.Stop()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+
+	if reason != 1 && reason != 4 {
+		return &apf.ChannelOpenError{Reason: reason}
+	}
+
+	for {
+		t.mu.Lock()
+		ready := reason == 1 && t.ports[port] && t.forwardEpoch[port] != entry.forwardEpoch
+		reclaimed := reason == 4 && t.closeEpoch != entry.closeEpoch
+		err, changed := t.err, t.changed
+		t.mu.Unlock()
+
+		if err != nil {
+			return err
+		}
+
+		if ready || reclaimed {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (t *lmeTransport) retire() {
+	t.mu.Lock()
+	entry := t.current
+	t.current = nil
+
+	if entry != nil {
+		entry.retired = true
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+	}
+	t.mu.Unlock()
+
+	if entry != nil {
+		if err := entry.channel.Close(); err != nil {
+			t.failure(err)
+		}
+	}
+}
+
+func (t *lmeTransport) startStream() (uint64, <-chan StreamEvent) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	entry := t.current
+	if entry == nil {
+		return 0, nil
+	}
+
+	if entry.stream == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		stream := make(chan StreamEvent)
+
+		entry.stream, entry.cancel = stream, cancel
+		go t.deliver(ctx, entry, stream)
+	}
+
+	return entry.generation, entry.stream
+}
+
+func (t *lmeTransport) deliver(ctx context.Context, entry *lmeChannel, stream chan StreamEvent) {
+	defer close(stream)
+
+	for {
+		err := entry.channel.Deliver(ctx, func(data []byte) error {
+			select {
+			case stream <- StreamEvent{Generation: entry.generation, Channel: entry.number, Data: data}:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if err != nil {
+			select {
+			case stream <- StreamEvent{Generation: entry.generation, Channel: entry.number, Err: err}:
+			case <-ctx.Done():
+			}
+
+			return
+		}
+	}
 }
