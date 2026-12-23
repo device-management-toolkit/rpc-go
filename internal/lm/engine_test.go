@@ -660,7 +660,14 @@ func TestPersistentTransportRotatesWithoutReaderRestart(t *testing.T) {
 
 		event := <-stream
 		require.ErrorIs(t, event.Err, io.EOF)
-		closeFrame := nextTransportFrame(t, peer, apf.APF_CHANNEL_CLOSE)
+		// Delivery may return credit before AMT's close arrives, so an
+		// adjust can legitimately precede the close reply.
+		closeFrame := <-peer.outgoing
+		if closeFrame[0] == apf.APF_CHANNEL_WINDOW_ADJUST {
+			closeFrame = nextTransportFrame(t, peer, apf.APF_CHANNEL_CLOSE)
+		}
+
+		require.Equal(t, byte(apf.APF_CHANNEL_CLOSE), closeFrame[0])
 		require.Equal(t, uint32(3), binary.BigEndian.Uint32(closeFrame[1:]))
 		peer.transport.retire()
 	}
